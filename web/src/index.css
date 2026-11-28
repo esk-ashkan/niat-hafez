@@ -1,38 +1,56 @@
+
+@import url('https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Vazirmatn:wght@300;400;500;600;700;800&display=swap');
+
 :root {
   font-family: "Vazirmatn", Tahoma, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 
   color-scheme: light;
-  --ink: #332b2a;
-  --muted: #80716a;
-  --burgundy: #702b40;
-  --burgundy-deep: #4d1d2d;
-  --gold: #b98a45;
-  --gold-soft: #ddc69e;
-  --line: rgba(112, 73, 57, 0.16);
-  --surface: rgba(255, 251, 244, 0.88);
-  --surface-solid: #fffaf2;
-  --shadow: 0 14px 38px rgba(74, 45, 35, 0.08);
 
-  background: #f7f1e8;
+  --ink: #292d35;
+  --muted: #77736f;
+
+  --burgundy: #294a70;
+  --burgundy-deep: #172f4d;
+
+  --lapis: #355b85;
+  --lapis-deep: #1c385b;
+
+  --gold: #ad8548;
+  --gold-soft: #d7c092;
+
+  --line: rgba(75, 83, 93, .15);
+  --surface: rgba(255, 251, 242, .91);
+  --surface-solid: #fffaf0;
+  --shadow: 0 16px 42px rgba(28, 39, 52, .09);
+
+  background: #f1eee7;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --ink: #eee5dc;
-  --muted: #b7a9a0;
-  --burgundy: #e1b1bd;
-  --burgundy-deep: #6d3043;
-  --gold: #d7b16f;
-  --gold-soft: rgba(215, 177, 111, 0.48);
-  --line: rgba(232, 211, 190, 0.16);
-  --surface: rgba(38, 31, 36, 0.9);
-  --surface-solid: #211b20;
-  --shadow: 0 14px 38px rgba(0, 0, 0, 0.22);
 
-  background: #171318;
+  --ink: #eee8dc;
+  --muted: #b7b0a5;
+
+  --burgundy: #d6bd8e;
+  --burgundy-deep: #1a3555;
+
+  --lapis: #426b98;
+  --lapis-deep: #203e62;
+
+  --gold: #d8b879;
+  --gold-soft: rgba(216, 184, 121, .48);
+
+  --line: rgba(224, 211, 187, .17);
+  --surface: rgba(30, 39, 51, .91);
+  --surface-solid: #1b2635;
+  --shadow: 0 18px 44px rgba(0, 0, 0, .25);
+
+  background: #101a29;
 }
 
 * {
@@ -44,21 +62,37 @@ body {
   min-width: 320px;
   min-height: 100vh;
   color: var(--ink);
-  background: #f7f1e8;
+  font-family: "Vazirmatn", Tahoma, sans-serif;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(91, 125, 163, .12), transparent 48%),
+    #f1eee7;
 }
 
 :root[data-theme="dark"] body {
-  background: #171318;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(74, 112, 157, .19), transparent 50%),
+    #101a29;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
 }
 
 button {
-  font: inherit;
   cursor: pointer;
 }
 
 button:disabled {
   cursor: not-allowed;
-  opacity: 0.58;
+  opacity: .58;
+}
+
+::selection {
+  color: #fff8e9;
+  background: #355b85;
 }
 
 #root {
