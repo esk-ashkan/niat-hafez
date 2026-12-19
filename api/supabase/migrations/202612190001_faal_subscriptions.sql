@@ -16,7 +16,8 @@ create table if not exists public.faal_subscriptions (
   tgid bigint not null references public.profile(tgid),
   plan text not null check (plan in ('daily', 'weekly')),
   content_type text not null check (content_type in ('traditional', 'ai')),
-  intention text not null default 'general',
+  intention text not null default 'general'
+    check (intention in ('general', 'love', 'career', 'financial', 'education', 'family', 'migration', 'decision')),
   status text not null default 'active' check (status in ('active', 'expired', 'cancelled')),
   payment_invoice_id bigint not null unique references public.faal_subscription_payments(invoice_id),
   activated_at timestamptz not null,
@@ -108,7 +109,8 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'invalid_payment_status');
   end if;
 
-  if p_activated_at is null or p_expires_at <= p_activated_at
+  if p_activated_at is null or p_expires_at is null or p_next_delivery_at is null
+     or p_expires_at <= p_activated_at
      or p_next_delivery_at <= p_activated_at
      or p_next_delivery_at >= p_expires_at then
     return jsonb_build_object('ok', false, 'reason', 'invalid_subscription_schedule');
@@ -160,7 +162,9 @@ begin
     return jsonb_build_object('ok', false, 'reason', 'inactive_subscription');
   end if;
 
-  if v_subscription.next_delivery_at <> p_scheduled_for
+  if p_scheduled_for is null or p_next_delivery_at is null
+     or p_next_delivery_at <= p_scheduled_for
+     or v_subscription.next_delivery_at <> p_scheduled_for
      or p_scheduled_for > now()
      or p_scheduled_for >= v_subscription.expires_at then
     return jsonb_build_object('ok', false, 'reason', 'schedule_changed');
@@ -198,7 +202,8 @@ as $$
       error_message = null
   where id = p_delivery_id
     and (
-      status in ('pending', 'failed')
+      status = 'pending'
+      or (status = 'failed' and (lease_until is null or lease_until <= now()))
       or (status = 'processing' and lease_until < now())
     )
   returning *;
@@ -215,7 +220,7 @@ security definer
 set search_path = ''
 as $$
 begin
-  if p_intention not in ('general', 'love', 'career', 'financial', 'education', 'family', 'migration', 'decision') then
+  if p_intention is null or p_intention not in ('general', 'love', 'career', 'financial', 'education', 'family', 'migration', 'decision') then
     return false;
   end if;
 
