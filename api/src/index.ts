@@ -1,5 +1,6 @@
 import faalsRaw from "../data/faals.json";
 import { createClient } from "@supabase/supabase-js";
+import { getCanonicalPaymentAmount, isVerifiedBlupalInvoice } from "./payment-validation";
 
 export interface Env {
   SUPABASE_URL: string;
@@ -946,7 +947,24 @@ export default {
         }
         const pkg = pay ? PACKAGES[pay.package_id] : null;
         if (pay && !pkg) return json({ received: true, note: "unknown_package" });
-        const expectedAmount = subscriptionPay?.amount_rial ?? pay?.amount_rial;
+
+        const expectedAmount = getCanonicalPaymentAmount(
+          subscriptionPay
+            ? {
+                plan: subscriptionPay.plan,
+                content_type: subscriptionPay.content_type,
+                amount_rial: subscriptionPay.amount_rial,
+              }
+            : {
+                package_id: pay?.package_id,
+                amount_rial: pay?.amount_rial,
+              },
+          PACKAGES,
+          SUBSCRIPTION_PACKAGES
+        );
+        if (expectedAmount === null) {
+          return json({ error: "payment_amount_mismatch" }, 400);
+        }
 
         const verifyRes = await fetch(
           `https://blupal.top/api/v1/invoices/${invoiceId}`,
@@ -965,15 +983,13 @@ export default {
           return json({ error: "invalid_blupal_response" }, 502);
         }
 
-        if (
-          !verifyRes.ok ||
-          !verified.success ||
-          Number(verified.invoice_id) !== invoiceId ||
-          verified.status !== "PAID" ||
-          Number(verified.amount) !== Number(expectedAmount) ||
-          !env.BLUPAL_MODE ||
-          verified.mode !== env.BLUPAL_MODE
-        ) {
+        if (!isVerifiedBlupalInvoice(
+          verifyRes.ok,
+          verified,
+          invoiceId,
+          expectedAmount,
+          env.BLUPAL_MODE
+        )) {
           return json({ error: "payment_not_verified" }, 400);
         }
 
@@ -1036,25 +1052,44 @@ export default {
         if (!currentPay) return json({ error: "not_found" }, 404);
         if (currentPay.status === "PAID") return json({ status: "PAID", note: "already" });
 
+        const pkg = pay ? PACKAGES[pay.package_id] : null;
+        if (pay && !pkg) return json({ error: "unknown_package" }, 400);
+
+        const expectedAmount = getCanonicalPaymentAmount(
+          subscriptionPay
+            ? {
+                plan: subscriptionPay.plan,
+                content_type: subscriptionPay.content_type,
+                amount_rial: subscriptionPay.amount_rial,
+              }
+            : {
+                package_id: pay?.package_id,
+                amount_rial: pay?.amount_rial,
+              },
+          PACKAGES,
+          SUBSCRIPTION_PACKAGES
+        );
+        if (expectedAmount === null) {
+          return json({ status: currentPay.status, error: "payment_amount_mismatch" }, 400);
+        }
+
         const res = await fetch(
           `https://blupal.top/api/v1/invoices/${invoiceId}`,
           { headers: { "X-API-Key": env.BLUPAL_API_KEY } }
         );
         const remote = await res.json();
-        if (
-            !res.ok ||
-            !remote.success ||
-            Number(remote.invoice_id) !== invoiceId ||
-            remote.status !== "PAID" ||
-            Number(remote.amount) !== Number(currentPay.amount_rial) ||
-            !env.BLUPAL_MODE ||
-            remote.mode !== env.BLUPAL_MODE
-          ) {
-            return json({
-              status: currentPay.status,
-              error: "payment_not_verified",
-            }, 400);
-          }
+        if (!isVerifiedBlupalInvoice(
+          res.ok,
+          remote,
+          invoiceId,
+          expectedAmount,
+          env.BLUPAL_MODE
+        )) {
+          return json({
+            status: currentPay.status,
+            error: "payment_not_verified",
+          }, 400);
+        }
 
         if (subscriptionPay) {
           const activatedAt = new Date();
