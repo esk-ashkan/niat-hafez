@@ -68,6 +68,9 @@ const PACKAGES: Record<
 };
 
 const list: Faal[] =
+  typeof faalsRaw === "string"
+    ? (JSON.parse(faalsRaw) as Faal[])
+    : (faalsRaw as Faal[]);
 
 type SubscriptionPackage = {
   id: string;
@@ -84,10 +87,6 @@ const SUBSCRIPTION_PACKAGES: Record<string, SubscriptionPackage> = {
   subscription_weekly_traditional: { id: "subscription_weekly_traditional", title: "اشتراک هفتگی فال سنتی", amount_rial: 990_000, plan: "weekly", content_type: "traditional", validity_days: 28 },
   subscription_weekly_ai: { id: "subscription_weekly_ai", title: "اشتراک هفتگی تعبیر هوشمند", amount_rial: 1_990_000, plan: "weekly", content_type: "ai", validity_days: 28 },
 };
-
-  typeof faalsRaw === "string"
-    ? (JSON.parse(faalsRaw) as Faal[])
-    : (faalsRaw as Faal[]);
 
 const cors: HeadersInit = {
   "Access-Control-Allow-Origin": "*",
@@ -195,6 +194,12 @@ function publicProfile(p: ProfileRow) {
 }
 
 function randomFaal(): Faal {
+  if (!list.length) {
+    return { id: 0, title: "—", poem: "داده فال در دسترس نیست.", interpretation: "" };
+  }
+  return list[Math.floor(Math.random() * list.length)];
+}
+
 function tehranParts(date: Date) {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Tehran", year: "numeric", month: "2-digit",
