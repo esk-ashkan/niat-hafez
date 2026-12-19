@@ -572,6 +572,64 @@ async function handleTelegramUpdate(env: Env, update: any) {
     return;
   }
 
+  const faalCommand = text.match(/^\\/(?:faal|fal)(?:@\\w+)?(?:\\s|$)/i);
+  if (faalCommand) {
+    if (msg.chat.type !== "private") {
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: "برای دریافت فال، لطفاً در گفت‌وگوی خصوصی ربات از دستور /faal استفاده کنید.",
+      });
+      return;
+    }
+
+    const telegramUser = msg.from;
+    if (!telegramUser?.id || !Number.isSafeInteger(telegramUser.id)) {
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: "اطلاعات حساب تلگرام دریافت نشد. لطفاً دوباره تلاش کنید.",
+      });
+      return;
+    }
+
+    const profile = await ensureProfile(env, {
+      tgid: telegramUser.id,
+      username: telegramUser.username ?? null,
+      first_name: telegramUser.first_name ?? null,
+      last_name: telegramUser.last_name ?? null,
+    });
+    const consumed = await consumeCredit(env, telegramUser.id);
+
+    if (!consumed.ok) {
+      const currentProfile = consumed.profile ?? profile;
+      const balances = publicProfile(currentProfile);
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text:
+          "اعتبار فال سنتی شما کافی نیست. 🌱\\n\\n" +
+          `اعتبار باقی‌مانده فال سنتی: ${balances.total_credit}\\n` +
+          `اعتبار باقی‌مانده تعبیر هوشمند: ${balances.total_ai_credit}\\n\\n` +
+          "برای تهیه اعتبار یا استفاده از اشتراک، برنامه را از دکمه زیر باز کنید.",
+        reply_markup: {
+          inline_keyboard: [[{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }]],
+        },
+      });
+      return;
+    }
+
+    const faal = randomFaal();
+    const balances = publicProfile(consumed.profile);
+    await tgApi(env, "sendMessage", {
+      chat_id: chatId,
+      text:
+        `✨ فال حافظ\\n\\n${faal.title}\\n\\n` +
+        `${faal.poem}\\n\\n` +
+        `تعبیر فال:\\n${faal.interpretation || "برای این غزل تعبیری ثبت نشده است."}\\n\\n` +
+        `اعتبار باقی‌مانده فال سنتی: ${balances.total_credit}\\n` +
+        `اعتبار باقی‌مانده تعبیر هوشمند: ${balances.total_ai_credit}`,
+    });
+    return;
+  }
+
   if (text.startsWith("/terms")) {
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
