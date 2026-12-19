@@ -7,7 +7,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "check": "tsc --noEmit --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022,DOM --skipLibCheck src/index.ts",
-    "build:test": "tsc src/payment-validation.ts --target ES2022 --module commonjs --outDir .test-build --skipLibCheck"
+    "build:test": "tsc src/payment-validation.ts src/interpretation-validation.ts --target ES2022 --module commonjs --outDir .test-build --skipLibCheck"
   },
   "keywords": [],
   "author": "",
