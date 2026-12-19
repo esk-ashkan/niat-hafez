@@ -68,6 +68,23 @@ const PACKAGES: Record<
 };
 
 const list: Faal[] =
+
+type SubscriptionPackage = {
+  id: string;
+  title: string;
+  amount_rial: number;
+  plan: "daily" | "weekly";
+  content_type: "traditional" | "ai";
+  validity_days: number;
+};
+
+const SUBSCRIPTION_PACKAGES: Record<string, SubscriptionPackage> = {
+  subscription_daily_traditional: { id: "subscription_daily_traditional", title: "اشتراک روزانه فال سنتی", amount_rial: 1_990_000, plan: "daily", content_type: "traditional", validity_days: 30 },
+  subscription_daily_ai: { id: "subscription_daily_ai", title: "اشتراک روزانه تعبیر هوشمند", amount_rial: 3_990_000, plan: "daily", content_type: "ai", validity_days: 30 },
+  subscription_weekly_traditional: { id: "subscription_weekly_traditional", title: "اشتراک هفتگی فال سنتی", amount_rial: 990_000, plan: "weekly", content_type: "traditional", validity_days: 28 },
+  subscription_weekly_ai: { id: "subscription_weekly_ai", title: "اشتراک هفتگی تعبیر هوشمند", amount_rial: 1_990_000, plan: "weekly", content_type: "ai", validity_days: 28 },
+};
+
   typeof faalsRaw === "string"
     ? (JSON.parse(faalsRaw) as Faal[])
     : (faalsRaw as Faal[]);
@@ -178,6 +195,47 @@ function publicProfile(p: ProfileRow) {
 }
 
 function randomFaal(): Faal {
+function tehranParts(date: Date) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Tehran", year: "numeric", month: "2-digit",
+    day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const value = (type: string) => Number(parts.find((part) => part.type === type)?.value || 0);
+  return { year: value("year"), month: value("month"), day: value("day"), hour: value("hour"), minute: value("minute"), second: value("second") };
+}
+
+function tehranWallTimeToUtc(year: number, month: number, day: number, hour: number, minute = 0) {
+  const target = Date.UTC(year, month - 1, day, hour, minute, 0);
+  let guess = target;
+  for (let i = 0; i < 3; i++) {
+    const p = tehranParts(new Date(guess));
+    const represented = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+    guess += target - represented;
+  }
+  return new Date(guess);
+}
+
+function nextTehranDelivery(after: Date, plan: "daily" | "weekly") {
+  const p = tehranParts(after);
+  const day = new Date(Date.UTC(p.year, p.month - 1, p.day));
+  if (plan === "daily") {
+    day.setUTCDate(day.getUTCDate() + 1);
+  } else {
+    const daysUntilSaturday = (6 - day.getUTCDay() + 7) % 7 || 7;
+    day.setUTCDate(day.getUTCDate() + daysUntilSaturday);
+  }
+  return tehranWallTimeToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), 6);
+}
+
+function followingTehranDelivery(current: Date, plan: "daily" | "weekly") {
+  const p = tehranParts(current);
+  const day = new Date(Date.UTC(p.year, p.month - 1, p.day));
+  day.setUTCDate(day.getUTCDate() + (plan === "daily" ? 1 : 7));
+  return tehranWallTimeToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), 6);
+}
+
+
   if (!list.length) {
     return {
       id: 0,
@@ -782,13 +840,46 @@ export default {
         return json({ packages: Object.values(PACKAGES) });
       }
 
+      if (path === "/subscriptions/packages") {
+        return json({ packages: Object.values(SUBSCRIPTION_PACKAGES).map((item) => ({
+          ...item, amount_toman: item.amount_rial / 10,
+        })) });
+      }
+
+      if (path === "/api/subscriptions") {
+        if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+        const user = await authenticateTelegram(request, env);
+        if (!user) return json({ error: "unauthorized" }, 401);
+        const { data, error } = await sb(env).from("faal_subscriptions").select("*")
+          .eq("tgid", user.id).order("created_at", { ascending: false });
+        if (error) throw error;
+        const now = new Date().toISOString();
+        const active = (data || []).filter((item) => item.status === "active" && item.expires_at > now);
+        return json({ subscriptions: data || [], active_subscription: active[0] || null });
+      }
+
+      if (path === "/api/subscriptions/intention" && request.method === "POST") {
+        const user = await authenticateTelegram(request, env);
+        if (!user) return json({ error: "unauthorized" }, 401);
+        const body = await request.json() as { subscription_id?: string; intention?: string };
+        if (!body.subscription_id || !body.intention) return json({ error: "invalid_request" }, 400);
+        const { data, error } = await sb(env).rpc("update_faal_subscription_intention", {
+          p_subscription_id: body.subscription_id, p_tgid: user.id, p_intention: body.intention,
+        });
+        if (error) throw error;
+        if (data !== true) return json({ error: "subscription_not_found_or_invalid_intention" }, 404);
+        return json({ ok: true });
+      }
+
+
       if (path === "/api/pay/create" && request.method === "POST") {
         const user = await authenticateTelegram(request, env);
         if (!user) return json({ error: "unauthorized" }, 401);
         const body = (await request.json()) as { package_id?: string };
         const package_id = String(body.package_id || "");
         const pkg = PACKAGES[package_id];
-        if (!pkg) return json({ error: "invalid_request" }, 400);
+        const subscriptionPkg = SUBSCRIPTION_PACKAGES[package_id];
+        if (!pkg && !subscriptionPkg) return json({ error: "invalid_request" }, 400);
         const tgid = user.id;
         if (await isRateLimited(env, `pay-create:${tgid}`, 5, 600)) {
           return json({ error: "rate_limited" }, 429);
@@ -796,21 +887,24 @@ export default {
 
         await ensureProfile(env, { tgid: user.id, username: user.username, first_name: user.first_name, last_name: user.last_name });
 
-        const inv = await createBlupalInvoice(env, pkg.amount_rial);
+        const amountRial = pkg?.amount_rial ?? subscriptionPkg!.amount_rial;
+        const inv = await createBlupalInvoice(env, amountRial);
         if (!Number.isSafeInteger(Number(inv.invoice_id)) || Number(inv.invoice_id) <= 0 ||
             typeof inv.payment_link !== "string" || !/^https:\/\//i.test(inv.payment_link) ||
-            Number(inv.amount) !== pkg.amount_rial ||
+            Number(inv.amount) !== amountRial ||
             !env.BLUPAL_MODE || inv.mode !== env.BLUPAL_MODE) {
           throw new Error("invalid_blupal_invoice_response");
         }
 
-        const { error } = await sb(env).from("payment").insert({
-          invoice_id: inv.invoice_id,
-          tgid,
-          package_id: pkg.id,
-          amount_rial: pkg.amount_rial,
-          status: "PENDING",
-        });
+        const { error } = subscriptionPkg
+          ? await sb(env).from("faal_subscription_payments").insert({
+              invoice_id: inv.invoice_id, tgid, plan: subscriptionPkg.plan,
+              content_type: subscriptionPkg.content_type, amount_rial: amountRial, status: "PENDING",
+            })
+          : await sb(env).from("payment").insert({
+              invoice_id: inv.invoice_id, tgid, package_id: pkg!.id,
+              amount_rial: amountRial, status: "PENDING",
+            });
         if (error) throw error;
 
         return json({
@@ -838,19 +932,20 @@ export default {
 
         const invoiceId = Number(payload.invoice_id);
 
-        const { data: pay, error } = await sb(env)
-          .from("payment")
-          .select("*")
-          .eq("invoice_id", invoiceId)
-          .maybeSingle();
+        const { data: subscriptionPay, error: subscriptionPayError } = await sb(env)
+          .from("faal_subscription_payments").select("*").eq("invoice_id", invoiceId).maybeSingle();
+        if (subscriptionPayError) throw new Error(JSON.stringify(subscriptionPayError));
+        const { data: pay, error } = subscriptionPay
+          ? { data: null, error: null }
+          : await sb(env).from("payment").select("*").eq("invoice_id", invoiceId).maybeSingle();
         if (error) throw new Error(JSON.stringify(error));
-        if (!pay) return json({ received: true, note: "unknown_invoice" });
-        if (pay.status === "PAID") {
+        if (!subscriptionPay && !pay) return json({ received: true, note: "unknown_invoice" });
+        if (subscriptionPay?.status === "PAID" || pay?.status === "PAID") {
           return json({ received: true, note: "already_paid" });
         }
-
-        const pkg = PACKAGES[pay.package_id];
-        if (!pkg) return json({ received: true, note: "unknown_package" });
+        const pkg = pay ? PACKAGES[pay.package_id] : null;
+        if (pay && !pkg) return json({ received: true, note: "unknown_package" });
+        const expectedAmount = subscriptionPay?.amount_rial ?? pay?.amount_rial;
 
         const verifyRes = await fetch(
           `https://blupal.top/api/v1/invoices/${invoiceId}`,
@@ -874,33 +969,31 @@ export default {
           !verified.success ||
           Number(verified.invoice_id) !== invoiceId ||
           verified.status !== "PAID" ||
-          Number(verified.amount) !== Number(pay.amount_rial) ||
+          Number(verified.amount) !== Number(expectedAmount) ||
           !env.BLUPAL_MODE ||
           verified.mode !== env.BLUPAL_MODE
         ) {
           return json({ error: "payment_not_verified" }, 400);
         }
 
-        const result = pkg.service === "ai"
+        if (subscriptionPay) {
+          const activatedAt = new Date();
+          const expiresAt = new Date(activatedAt.getTime() + (subscriptionPay.plan === "daily" ? 30 : 28) * 86400000);
+          const nextDeliveryAt = nextTehranDelivery(activatedAt, subscriptionPay.plan);
+          if (nextDeliveryAt >= expiresAt) return json({ error: "subscription_schedule_outside_validity" }, 400);
+          const { data: result, error: activationError } = await sb(env).rpc("activate_faal_subscription", {
+            p_invoice_id: invoiceId, p_activated_at: activatedAt.toISOString(),
+            p_expires_at: expiresAt.toISOString(), p_next_delivery_at: nextDeliveryAt.toISOString(),
+          });
+          if (activationError) throw activationError;
+          if (!result?.ok) return json({ error: result?.reason || "subscription_activation_failed" }, 400);
+          return json({ received: true, subscription_id: result.subscription_id, already_paid: result.already_paid });
+        }
+        const result = pkg!.service === "ai"
           ? await processPaidAiPayment(env, invoiceId)
           : await processPaidPayment(env, invoiceId);
-
-        if (!result.ok) {
-          return json(
-            { error: result.reason || "payment_processing_failed" },
-            400
-          );
-        }
-        if (result.already_paid) {
-          return json({
-            received: true,
-            note: "already_paid",
-          });
-        }
-        return json({
-          received: true,
-          granted: result.granted,
-        });
+        if (!result.ok) return json({ error: result.reason || "payment_processing_failed" }, 400);
+        return json({ received: true, granted: result.granted, already_paid: result.already_paid });
       }
 
       if (path === "/api/pay/status") {
@@ -911,15 +1004,15 @@ export default {
         }
         const invoiceId = Number(url.searchParams.get("invoice_id") || 0);
         if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) return json({ error: "invoice_id_required" }, 400);
-        const { data: pay, error } = await sb(env)
-          .from("payment")
-          .select("invoice_id, status, tgid")
-          .eq("invoice_id", invoiceId)
-          .eq("tgid", user.id)
-          .maybeSingle();
+        const { data: subscriptionPay, error: subError } = await sb(env).from("faal_subscription_payments")
+          .select("invoice_id,status,tgid").eq("invoice_id", invoiceId).eq("tgid", user.id).maybeSingle();
+        if (subError) throw subError;
+        const { data: pay, error } = subscriptionPay ? { data: null, error: null } : await sb(env)
+          .from("payment").select("invoice_id, status, tgid").eq("invoice_id", invoiceId).eq("tgid", user.id).maybeSingle();
         if (error) throw error;
-        if (!pay) return json({ error: "not_found" }, 404);
-        return json({ invoice_id: pay.invoice_id, status: pay.status });
+        const found = subscriptionPay || pay;
+        if (!found) return json({ error: "not_found" }, 404);
+        return json({ invoice_id: found.invoice_id, status: found.status });
       }
 
       if (path === "/api/pay/reconcile" && request.method === "POST") {
@@ -932,15 +1025,15 @@ export default {
         const invoiceId = Number(body.invoice_id || 0);
         if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) return json({ error: "invoice_id_required" }, 400);
 
-        const { data: pay, error } = await sb(env)
-          .from("payment")
-          .select("*")
-          .eq("invoice_id", invoiceId)
-          .eq("tgid", user.id)
-          .maybeSingle();
+        const { data: subscriptionPay, error: subError } = await sb(env).from("faal_subscription_payments")
+          .select("*").eq("invoice_id", invoiceId).eq("tgid", user.id).maybeSingle();
+        if (subError) throw subError;
+        const { data: pay, error } = subscriptionPay ? { data: null, error: null } : await sb(env)
+          .from("payment").select("*").eq("invoice_id", invoiceId).eq("tgid", user.id).maybeSingle();
         if (error) throw error;
-        if (!pay) return json({ error: "not_found" }, 404);
-        if (pay.status === "PAID") return json({ status: "PAID", note: "already" });
+        const currentPay = subscriptionPay || pay;
+        if (!currentPay) return json({ error: "not_found" }, 404);
+        if (currentPay.status === "PAID") return json({ status: "PAID", note: "already" });
 
         const res = await fetch(
           `https://blupal.top/api/v1/invoices/${invoiceId}`,
@@ -952,7 +1045,7 @@ export default {
             !remote.success ||
             Number(remote.invoice_id) !== invoiceId ||
             remote.status !== "PAID" ||
-            Number(remote.amount) !== Number(pay.amount_rial) ||
+            Number(remote.amount) !== Number(currentPay.amount_rial) ||
             !env.BLUPAL_MODE ||
             remote.mode !== env.BLUPAL_MODE
           ) {
@@ -962,25 +1055,24 @@ export default {
             }, 400);
           }
 
-        const pkg = PACKAGES[pay.package_id];
-        if (!pkg) return json({ error: "unknown_package" }, 400);
-
-        const result = pkg.service === "ai"
-          ? await processPaidAiPayment(env, invoiceId)
-          : await processPaidPayment(env, invoiceId);
-
-        if (!result.ok) {
-          return json(
-            { error: result.reason || "payment_processing_failed" },
-            400
-          );
+        if (subscriptionPay) {
+          const activatedAt = new Date();
+          const expiresAt = new Date(activatedAt.getTime() + (subscriptionPay.plan === "daily" ? 30 : 28) * 86400000);
+          const nextDeliveryAt = nextTehranDelivery(activatedAt, subscriptionPay.plan);
+          if (nextDeliveryAt >= expiresAt) return json({ error: "subscription_schedule_outside_validity" }, 400);
+          const { data: result, error: activationError } = await sb(env).rpc("activate_faal_subscription", {
+            p_invoice_id: invoiceId, p_activated_at: activatedAt.toISOString(),
+            p_expires_at: expiresAt.toISOString(), p_next_delivery_at: nextDeliveryAt.toISOString(),
+          });
+          if (activationError) throw activationError;
+          if (!result?.ok) return json({ error: result?.reason || "subscription_activation_failed" }, 400);
+          return json({ status: "PAID", subscription_id: result.subscription_id, already_paid: result.already_paid });
         }
-
-        return json({
-          status: "PAID",
-          granted: result.granted,
-          already_paid: result.already_paid,
-        });
+        const pkg = PACKAGES[pay!.package_id];
+        if (!pkg) return json({ error: "unknown_package" }, 400);
+        const result = pkg.service === "ai" ? await processPaidAiPayment(env, invoiceId) : await processPaidPayment(env, invoiceId);
+        if (!result.ok) return json({ error: result.reason || "payment_processing_failed" }, 400);
+        return json({ status: "PAID", granted: result.granted, already_paid: result.already_paid });
       }
 
       return json({ error: "not_found" }, 404);
@@ -1000,5 +1092,71 @@ export default {
         console.error("API_REQUEST_FAILED", JSON.stringify(errorInfo));
         return json({ error: "server_error" }, 500);
       }
-  },
+  }
+  ,
+  async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext) {
+    const now = new Date();
+    const local = tehranParts(now);
+    // Cloudflare cron is UTC-based; run frequently and dispatch only during
+    // the 06:00 Tehran minute. Database uniqueness prevents duplicate slots.
+    if (local.hour !== 6 || local.minute > 4) return;
+    const client = sb(env);
+    const { data: due, error } = await client.from("faal_subscriptions").select("*")
+      .eq("status", "active").lte("next_delivery_at", now.toISOString())
+      .lte("next_delivery_at", now.toISOString()).limit(100);
+    if (error) throw error;
+    for (const subscription of due || []) {
+      const scheduledFor = new Date(subscription.next_delivery_at);
+      if (scheduledFor >= new Date(subscription.expires_at)) {
+        await client.from("faal_subscriptions").update({ status: "expired", updated_at: now.toISOString() }).eq("id", subscription.id);
+        continue;
+      }
+      const next = followingTehranDelivery(scheduledFor, subscription.plan);
+      const nextValue = next < new Date(subscription.expires_at) ? next.toISOString() : subscription.expires_at;
+      const { data: reservation, error: reserveError } = await client.rpc("reserve_faal_subscription_delivery", {
+        p_subscription_id: subscription.id, p_scheduled_for: scheduledFor.toISOString(),
+        p_next_delivery_at: nextValue,
+      });
+      if (reserveError) { console.error("SUBSCRIPTION_RESERVE_FAILED", reserveError.message); continue; }
+      if (!reservation?.ok) continue;
+      if (next >= new Date(subscription.expires_at)) {
+        await client.from("faal_subscriptions").update({ status: "expired", updated_at: now.toISOString() }).eq("id", subscription.id);
+      }
+      const deliveryId = reservation.delivery_id;
+      const { data: claimed, error: claimError } = await client.rpc("claim_faal_subscription_delivery", { p_delivery_id: deliveryId });
+      if (claimError || !claimed?.length) continue;
+      const delivery = claimed[0];
+      try {
+        let payload = delivery.payload as { title: string; poem: string; interpretation: string } | null;
+        if (!payload) {
+          const faal = randomFaal();
+          let interpretation = faal.interpretation;
+          if (subscription.content_type === "ai") {
+            const enhanced = await enhanceInterpretation(env, faal, subscription.intention || "general");
+            if (!enhanced) throw new Error("ai_interpretation_unavailable");
+            interpretation = enhanced.text;
+          }
+          payload = { title: faal.title, poem: faal.poem, interpretation };
+          const { error: saveError } = await client.from("faal_subscription_deliveries")
+            .update({ payload }).eq("id", deliveryId);
+          if (saveError) throw saveError;
+        }
+        const message = `🌿 فال روزانه حافظ\n\n${payload.title}\n\n${payload.poem}\n\n✨ تعبیر فال\n${payload.interpretation}\n\nبرای تأمل و سرگرمی.`;
+        const sent = await tgApi(env, "sendMessage", { chat_id: subscription.tgid, text: message });
+        const messageId = (sent as any)?.result?.message_id;
+        const { error: sentError } = await client.from("faal_subscription_deliveries").update({
+          status: "sent", sent_at: new Date().toISOString(),
+          telegram_message_id: messageId == null ? null : String(messageId), lease_until: null,
+        }).eq("id", deliveryId);
+        if (sentError) throw sentError;
+      } catch (error) {
+        await client.from("faal_subscription_deliveries").update({
+          status: "failed", error_message: error instanceof Error ? error.message.slice(0, 1000) : String(error).slice(0, 1000),
+          lease_until: null,
+        }).eq("id", deliveryId);
+        console.error("SUBSCRIPTION_DELIVERY_FAILED", subscription.id, error);
+      }
+    }
+  }
+
 };
