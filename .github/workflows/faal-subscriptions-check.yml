@@ -33,6 +33,45 @@ jobs:
       - run: npm test
       - run: npm run check
 
+
+  migration-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+      - name: Create isolated baseline schema and roles
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/tests/setup.sql
+      - name: Apply subscription migration
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612190001_faal_subscriptions.sql
+      - name: Verify migration is retry-safe
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612190001_faal_subscriptions.sql
+      - name: Test subscription RPCs, RLS and retry leases
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/tests/faal_subscriptions.test.sql
+
   mini-app:
     runs-on: ubuntu-latest
     defaults:
