@@ -1097,10 +1097,8 @@ export default {
   ,
   async scheduled(_controller: { cron: string; scheduledTime: number }, env: Env, _ctx: { waitUntil: (promise: Promise<unknown>) => void }) {
     const now = new Date();
-    const local = tehranParts(now);
-    // Cloudflare cron is UTC-based; run frequently and dispatch only during
-    // the 06:00 Tehran minute. Database uniqueness prevents duplicate slots.
-    if (local.hour !== 6 || local.minute > 4) return;
+    // Cron runs every minute. Due timestamps are calculated in Asia/Tehran;
+    // querying by UTC instant also catches up safely after a delayed invocation.
     const client = sb(env);
     const { data: due, error } = await client.from("faal_subscriptions").select("*")
       .eq("status", "active").lte("next_delivery_at", now.toISOString()).limit(100);
