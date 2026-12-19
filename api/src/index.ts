@@ -2,6 +2,7 @@ import faalsRaw from "../data/faals.json";
 import { createClient } from "@supabase/supabase-js";
 import { getCanonicalPaymentAmount, isVerifiedBlupalInvoice } from "./payment-validation";
 import { validateInterpretation } from "./interpretation-validation";
+import { getInterpretationProviders, type InterpretationProvider, type InterpretationProviderSlot } from "./interpretation-providers";
 
 export interface Env {
   SUPABASE_URL: string;
@@ -11,9 +12,9 @@ export interface Env {
   WEB_APP_URL: string;
   BLUPAL_API_KEY: string;
   GROQ_API_KEY?: string;
-  GROQ_MODEL?: string;
-  APINEX_API_KEY?: string;
-  APINEX_MODEL?: string;
+  GROQ_API_KEY_2?: string;
+  CANTRUSTAI_API_KEY?: string;
+  CANTRUSTAI_API_KEY_2?: string;
   BLUPAL_MODE?: "sandbox" | "live";
 }
 
@@ -263,7 +264,8 @@ const INTENTIONS: Record<string, string> = {
 };
 
 async function requestInterpretation(
-  provider: "groq" | "apinex",
+  provider: InterpretationProvider,
+  providerSlot: InterpretationProviderSlot,
   apiKey: string,
   model: string,
   endpoint: string,
@@ -282,15 +284,6 @@ async function requestInterpretation(
       },
       body: JSON.stringify({
         model,
-        temperature: 0.55,
-        ...(provider === "groq"
-          ? {
-              // GPT-OSS spends part of its completion budget on reasoning.
-              // Keep reasoning concise and leave enough budget for the Persian answer.
-              max_completion_tokens: 1600,
-              reasoning_effort: "low",
-            }
-          : { max_tokens: 700 }),
         messages: [
           {
             role: "system",
@@ -327,7 +320,7 @@ async function requestInterpretation(
     if (!response.ok) {
       const errorBody = await response.text();
       console.error(
-        `${provider.toUpperCase()}_HTTP_ERROR:`,
+        `${providerSlot.toUpperCase()}_HTTP_ERROR:`,
         response.status,
         errorBody.slice(0, 1200)
       );
@@ -360,7 +353,7 @@ async function requestInterpretation(
     console.log(
       "INTERPRETATION_RESPONSE_META",
       JSON.stringify({
-        provider,
+        provider: providerSlot,
         finishReason: choice?.finish_reason,
         completionTokens: data.usage?.completion_tokens,
         promptTokens: data.usage?.prompt_tokens,
@@ -372,7 +365,7 @@ async function requestInterpretation(
 
     if (!validated && text) {
       console.warn(
-        `${provider.toUpperCase()}_INVALID_INTERPRETATION_FORMAT`,
+        `${providerSlot.toUpperCase()}_INVALID_INTERPRETATION_FORMAT`,
         JSON.stringify({
           responseLength: text.length,
           wordCount: text.split(/\s+/).filter(Boolean).length,
@@ -385,7 +378,7 @@ async function requestInterpretation(
     return validated;
   } catch (error) {
     console.error(
-      `${provider.toUpperCase()}_EXCEPTION:`,
+      `${providerSlot.toUpperCase()}_EXCEPTION:`,
       error instanceof Error ? error.message : String(error)
     );
     return null;
@@ -394,46 +387,33 @@ async function requestInterpretation(
   }
 }
 
-
 async function enhanceInterpretation(env: Env, faal: Faal, intention: string) {
-  if (env.GROQ_API_KEY) {
-    const groqResult = await requestInterpretation(
-      "groq",
-      env.GROQ_API_KEY,
-      env.GROQ_MODEL || "openai/gpt-oss-20b",
-      "https://api.groq.com/openai/v1/chat/completions",
+  const providers = getInterpretationProviders(env);
+
+  for (const config of providers) {
+    const result = await requestInterpretation(
+      config.provider,
+      config.slot,
+      config.apiKey,
+      config.model,
+      config.endpoint,
       faal,
       intention
     );
-    if (groqResult) {
-      console.log("INTERPRETATION_PROVIDER: groq");
-      return { text: groqResult, provider: "groq" as const };
+
+    if (result) {
+      console.log("INTERPRETATION_PROVIDER:", config.slot);
+      return { text: result, provider: config.slot };
     }
-  } else {
-    console.warn("GROQ_API_KEY is not configured; skipping primary provider.");
   }
 
-  if (env.APINEX_API_KEY) {
-    const apinexResult = await requestInterpretation(
-      "apinex",
-      env.APINEX_API_KEY,
-      env.APINEX_MODEL || "free/gemini-3.8-flash",
-      "https://api.apinex.bond/v1/chat/completions",
-      faal,
-      intention
-    );
-    if (apinexResult) {
-      console.log("INTERPRETATION_PROVIDER: apinex_fallback");
-      return { text: apinexResult, provider: "apinex" as const };
-    }
+  if (!providers.length) {
+    console.warn("No AI interpretation API keys are configured; using original interpretation.");
   } else {
-    console.warn("APINEX_API_KEY is not configured; fallback unavailable.");
+    console.error("All configured AI interpretation providers failed; using original interpretation.");
   }
-
-  console.error("INTERPRETATION_PROVIDER: original_fallback");
   return null;
 }
-
 
 async function getProfile(env: Env, tgid: number) {
   const { data, error } = await sb(env)
