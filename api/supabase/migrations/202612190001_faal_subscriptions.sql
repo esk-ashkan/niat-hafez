@@ -28,7 +28,7 @@ create table if not exists public.faal_subscriptions (
   check (expires_at > activated_at)
 );
 
-do $
+do $$
 begin
   if not exists (
     select 1
@@ -41,7 +41,7 @@ begin
       foreign key (subscription_id) references public.faal_subscriptions(id);
   end if;
 end;
-$;
+$$;
 
 create index if not exists faal_subscriptions_due_idx
   on public.faal_subscriptions(next_delivery_at)
