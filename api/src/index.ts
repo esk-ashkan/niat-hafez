@@ -235,6 +235,14 @@ function followingTehranDelivery(current: Date, plan: "daily" | "weekly") {
   return tehranWallTimeToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), 6);
 }
 
+function subscriptionExpiryTehran(activatedAt: Date, validityDays: number) {
+  const p = tehranParts(activatedAt);
+  const day = new Date(Date.UTC(p.year, p.month - 1, p.day));
+  day.setUTCDate(day.getUTCDate() + validityDays);
+  return tehranWallTimeToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), 23, 59)
+    .toISOString();
+}
+
 
   if (!list.length) {
     return {
@@ -978,7 +986,7 @@ export default {
 
         if (subscriptionPay) {
           const activatedAt = new Date();
-          const expiresAt = new Date(activatedAt.getTime() + (subscriptionPay.plan === "daily" ? 30 : 28) * 86400000);
+          const expiresAt = new Date(subscriptionExpiryTehran(activatedAt, subscriptionPay.plan === "daily" ? 30 : 28));
           const nextDeliveryAt = nextTehranDelivery(activatedAt, subscriptionPay.plan);
           if (nextDeliveryAt >= expiresAt) return json({ error: "subscription_schedule_outside_validity" }, 400);
           const { data: result, error: activationError } = await sb(env).rpc("activate_faal_subscription", {
@@ -1094,7 +1102,7 @@ export default {
       }
   }
   ,
-  async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext) {
+  async scheduled(_controller: { cron: string; scheduledTime: number }, env: Env, _ctx: { waitUntil: (promise: Promise<unknown>) => void }) {
     const now = new Date();
     const local = tehranParts(now);
     // Cloudflare cron is UTC-based; run frequently and dispatch only during
@@ -1102,8 +1110,7 @@ export default {
     if (local.hour !== 6 || local.minute > 4) return;
     const client = sb(env);
     const { data: due, error } = await client.from("faal_subscriptions").select("*")
-      .eq("status", "active").lte("next_delivery_at", now.toISOString())
-      .lte("next_delivery_at", now.toISOString()).limit(100);
+      .eq("status", "active").lte("next_delivery_at", now.toISOString()).limit(100);
     if (error) throw error;
     for (const subscription of due || []) {
       const scheduledFor = new Date(subscription.next_delivery_at);
