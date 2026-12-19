@@ -1104,9 +1104,7 @@ export default {
           if (!result?.ok) return json({ error: result?.reason || "subscription_activation_failed" }, 400);
           return json({ status: "PAID", subscription_id: result.subscription_id, already_paid: result.already_paid });
         }
-        const pkg = PACKAGES[pay!.package_id];
-        if (!pkg) return json({ error: "unknown_package" }, 400);
-        const result = pkg.service === "ai" ? await processPaidAiPayment(env, invoiceId) : await processPaidPayment(env, invoiceId);
+        const result = pkg!.service === "ai" ? await processPaidAiPayment(env, invoiceId) : await processPaidPayment(env, invoiceId);
         if (!result.ok) return json({ error: result.reason || "payment_processing_failed" }, 400);
         return json({ status: "PAID", granted: result.granted, already_paid: result.already_paid });
       }
