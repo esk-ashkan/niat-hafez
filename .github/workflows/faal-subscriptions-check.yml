@@ -1,0 +1,48 @@
+name: Faal subscription checks
+
+on:
+  push:
+    branches:
+      - feature/faal-subscriptions
+    paths:
+      - "api/**"
+      - "web/**"
+      - ".github/workflows/faal-subscriptions-check.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "api/**"
+      - "web/**"
+      - ".github/workflows/faal-subscriptions-check.yml"
+
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+      - run: npm ci
+      - run: npm run check
+
+  mini-app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build
