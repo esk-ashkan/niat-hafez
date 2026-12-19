@@ -542,6 +542,13 @@ async function tgApi(env: Env, method: string, body: unknown) {
   return data;
 }
 
+function escapeTelegramHtml(value: string) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
 async function handleTelegramUpdate(env: Env, update: any) {
   const msg = update.message;
   if (!msg?.text || !msg.chat?.id) return;
@@ -572,12 +579,12 @@ async function handleTelegramUpdate(env: Env, update: any) {
     return;
   }
 
-  const faalCommand = text.match(/^\/(?:faal|fal)(?:@\w+)?(?:\s|$)/i);
+  const faalCommand = text.match(/^\/fal(?:@\w+)?(?:\s|$)/i);
   if (faalCommand) {
     if (msg.chat.type !== "private") {
       await tgApi(env, "sendMessage", {
         chat_id: chatId,
-        text: "برای دریافت فال، لطفاً در گفت‌وگوی خصوصی ربات از دستور /faal استفاده کنید.",
+        text: "برای دریافت فال، لطفاً در گفت‌وگوی خصوصی ربات از دستور /fal استفاده کنید.",
       });
       return;
     }
@@ -605,9 +612,9 @@ async function handleTelegramUpdate(env: Env, update: any) {
       await tgApi(env, "sendMessage", {
         chat_id: chatId,
         text:
-          "اعتبار فال سنتی شما کافی نیست. 🌱\\n\\n" +
-          `اعتبار باقی‌مانده فال سنتی: ${balances.total_credit}\\n` +
-          `اعتبار باقی‌مانده تعبیر هوشمند: ${balances.total_ai_credit}\\n\\n` +
+          "اعتبار فال سنتی شما کافی نیست. 🌱\n\n" +
+          `اعتبار باقی‌مانده فال سنتی: ${balances.total_credit}\n` +
+          `اعتبار باقی‌مانده تعبیر هوشمند: ${balances.total_ai_credit}\n\n` +
           "برای تهیه اعتبار یا استفاده از اشتراک، برنامه را از دکمه زیر باز کنید.",
         reply_markup: {
           inline_keyboard: [[{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }]],
@@ -620,12 +627,18 @@ async function handleTelegramUpdate(env: Env, update: any) {
     const balances = publicProfile(consumed.profile);
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
+      parse_mode: "HTML",
       text:
-        `✨ فال حافظ\\n\\n${faal.title}\\n\\n` +
-        `${faal.poem}\\n\\n` +
-        `تعبیر فال:\\n${faal.interpretation || "برای این غزل تعبیری ثبت نشده است."}\\n\\n` +
-        `اعتبار باقی‌مانده فال سنتی: ${balances.total_credit}\\n` +
-        `اعتبار باقی‌مانده تعبیر هوشمند: ${balances.total_ai_credit}`,
+        `<b>✨ فال حافظ</b>\n` +
+        `<b>${escapeTelegramHtml(faal.title)}</b>\n\n` +
+        `${escapeTelegramHtml(faal.poem)}\n\n` +
+        `━━━━━━━━━━━━━━\n` +
+        `<b>🔮 تعبیر فال</b>\n` +
+        `${escapeTelegramHtml(faal.interpretation || "برای این غزل تعبیری ثبت نشده است.")}\n\n` +
+        `━━━━━━━━━━━━━━\n` +
+        `<b>اعتبار باقی‌مانده</b>\n` +
+        `📖 فال سنتی: ${balances.total_credit}\n` +
+        `✨ تعبیر هوشمند: ${balances.total_ai_credit}`,
     });
     return;
   }
