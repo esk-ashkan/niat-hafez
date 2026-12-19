@@ -6,6 +6,7 @@ declare
   v_again jsonb;
   v_subscription_id uuid;
   v_delivery_id uuid;
+  v_scheduled_for timestamptz;
   v_claimed integer;
 begin
   if not exists (select 1 from pg_tables where schemaname='public' and tablename='faal_subscription_payments')
@@ -53,8 +54,11 @@ begin
     raise exception 'invalid intention was accepted';
   end if;
 
+  select next_delivery_at into v_scheduled_for
+  from public.faal_subscriptions where id = v_subscription_id;
+
   v_activation := public.reserve_faal_subscription_delivery(
-    v_subscription_id, now() - interval '1 minute', now() + interval '1 day'
+    v_subscription_id, v_scheduled_for, now() + interval '1 day'
   );
   if coalesce((v_activation->>'ok')::boolean, false) is not true then
     raise exception 'delivery reservation failed: %', v_activation;
@@ -62,7 +66,7 @@ begin
   v_delivery_id := (v_activation->>'delivery_id')::uuid;
 
   v_again := public.reserve_faal_subscription_delivery(
-    v_subscription_id, now() - interval '1 minute', now() + interval '1 day'
+    v_subscription_id, v_scheduled_for, now() + interval '1 day'
   );
   if coalesce((v_again->>'ok')::boolean, false) is not false then
     raise exception 'stale schedule was allowed to reserve a duplicate occurrence';
