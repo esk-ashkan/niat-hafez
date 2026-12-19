@@ -178,3 +178,49 @@ export async function reconcilePayment(invoice_id: number) {
   if (!res.ok) throw new Error(data.error || "reconcile_failed");
   return data as { status: string; granted?: number; already_paid?: boolean };
 }
+
+export type SubscriptionPackage = {
+  id: string;
+  title: string;
+  amount_rial: number;
+  amount_toman: number;
+  plan: "daily" | "weekly";
+  content_type: "traditional" | "ai";
+  validity_days: number;
+};
+
+export type FaalSubscription = {
+  id: string;
+  plan: "daily" | "weekly";
+  content_type: "traditional" | "ai";
+  intention: string;
+  status: "active" | "expired" | "cancelled";
+  activated_at: string;
+  expires_at: string;
+  next_delivery_at: string;
+};
+
+export async function getSubscriptionPackages(): Promise<SubscriptionPackage[]> {
+  const res = await withTimeout(fetch(`${API}/subscriptions/packages`));
+  if (!res.ok) throw new Error("subscription_packages_failed");
+  const data = await res.json();
+  return data.packages ?? [];
+}
+
+export async function getSubscriptions(): Promise<{ subscriptions: FaalSubscription[]; active_subscription: FaalSubscription | null }> {
+  const res = await withTimeout(fetch(`${API}/api/subscriptions`, { headers: telegramHeaders() }));
+  if (!res.ok) throw new Error("subscriptions_failed");
+  return res.json();
+}
+
+export async function updateSubscriptionIntention(subscription_id: string, intention: string): Promise<void> {
+  const res = await withTimeout(fetch(`${API}/api/subscriptions/intention`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...telegramHeaders() },
+    body: JSON.stringify({ subscription_id, intention }),
+  }));
+  if (!res.ok) {
+    const data = await res.json();
+    throw new Error(data.error || "subscription_intention_failed");
+  }
+}
