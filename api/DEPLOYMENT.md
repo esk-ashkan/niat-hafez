@@ -94,3 +94,28 @@ The frontend now sends the raw `Telegram.WebApp.initData` in the
 `X-Telegram-Init-Data` header. Requests made outside a real Telegram Web App
 session are rejected. The user ID is taken from the validated signed payload on
 the server, not from query parameters or localStorage.
+
+## Paid Faal subscriptions
+
+The subscription feature uses separate tables and does not change the existing credit-granting RPCs.
+
+Before deploying a Worker version containing subscriptions, apply
+`api/supabase/migrations/202612190001_faal_subscriptions.sql` in the Supabase SQL Editor.
+
+It creates:
+- `faal_subscription_payments` for pending/paid subscription invoices.
+- `faal_subscriptions` for plan, intention, activation, expiry and next delivery.
+- `faal_subscription_deliveries` for each scheduled reading and its delivery state.
+- Service-role-only RPCs for payment activation, occurrence reservation, delivery claiming and AI intention updates.
+
+Subscription product IDs and live prices are configured in `api/src/index.ts`:
+- Daily traditional: 1,990,000 Rial (199,000 Toman), 30 days.
+- Daily AI: 3,990,000 Rial (399,000 Toman), 30 days.
+- Weekly traditional: 990,000 Rial (99,000 Toman), 28 days.
+- Weekly AI: 1,990,000 Rial (199,000 Toman), 28 days.
+
+The Worker uses the IANA `Asia/Tehran` timezone for the next local 06:00 delivery and calendar-based expiry. The Wrangler cron trigger is configured to run every minute; the scheduler selects due subscriptions from Supabase. No recurring payment is created: renewal is manual.
+
+AI subscriptions start with the `general` intention. The user can change it from the Mini App; future scheduled readings use the updated intention.
+
+Do not deploy the Worker until the migration is applied and the Worker/frontend builds and payment flow have been tested. Telegram's sendMessage API does not provide a client idempotency key, so a process crash after Telegram accepts a message but before the database records `sent` can still result in a duplicate on retry.
