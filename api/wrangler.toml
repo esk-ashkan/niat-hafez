@@ -4,3 +4,6 @@ compatibility_date = "2026-11-01"
 
 [vars]
 WEB_APP_URL = "https://niat-hafez.pages.dev"
+
+[triggers]
+crons = ["*/5 * * * *"]
