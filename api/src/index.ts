@@ -572,7 +572,7 @@ async function handleTelegramUpdate(env: Env, update: any) {
     return;
   }
 
-  const faalCommand = text.match(/^\\/(?:faal|fal)(?:@\\w+)?(?:\\s|$)/i);
+  const faalCommand = text.match(/^\/(?:faal|fal)(?:@\w+)?(?:\s|$)/i);
   if (faalCommand) {
     if (msg.chat.type !== "private") {
       await tgApi(env, "sendMessage", {
