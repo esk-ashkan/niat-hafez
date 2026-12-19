@@ -1051,14 +1051,14 @@ export default {
             remote.mode !== env.BLUPAL_MODE
           ) {
             return json({
-              status: pay.status,
+              status: currentPay.status,
               error: "payment_not_verified",
             }, 400);
           }
 
         if (subscriptionPay) {
           const activatedAt = new Date();
-          const expiresAt = new Date(activatedAt.getTime() + (subscriptionPay.plan === "daily" ? 30 : 28) * 86400000);
+          const expiresAt = new Date(subscriptionExpiryTehran(activatedAt, subscriptionPay.plan === "daily" ? 30 : 28));
           const nextDeliveryAt = nextTehranDelivery(activatedAt, subscriptionPay.plan);
           if (nextDeliveryAt >= expiresAt) return json({ error: "subscription_schedule_outside_validity" }, 400);
           const { data: result, error: activationError } = await sb(env).rpc("activate_faal_subscription", {
