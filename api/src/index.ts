@@ -249,18 +249,6 @@ function subscriptionExpiryTehran(activatedAt: Date, validityDays: number) {
 }
 
 
-  if (!list.length) {
-    return {
-      id: 0,
-      title: "—",
-      poem: "داده فال در دسترس نیست.",
-      interpretation: "",
-    };
-  }
-  return list[Math.floor(Math.random() * list.length)];
-}
-
-
 const INTENTIONS: Record<string, string> = {
   general: "عمومی",
   love: "عشقی و عاطفی",
