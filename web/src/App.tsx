@@ -340,7 +340,7 @@ export default function App() {
 
       {error && <div className="notice" role="status"><span className="notice-dot" />{error}<button type="button" aria-label="بستن پیام" onClick={() => setError("")}>×</button></div>}
 
-      {view === "home" && !faal ? (
+      {view !== "subscriptions" && (view === "home" && !faal ? (
         <section className="reading-stage" aria-label="آغاز فال حافظ">
           <div className="stage-topline"><span className="stage-index">۰۱</span><span>آغاز یک مکث</span><span className="stage-rule" /></div>
           <div className="reading-card">
@@ -425,7 +425,7 @@ export default function App() {
             </article>
           )}
         </section>
-      )}
+      ))}
 
       <section className="credit-card credit-card-dual redesigned-credits">
         <div className="credit-info"><span>اعتبار فال سنتی</span><strong>{profile ? traditionalTotal.toLocaleString("fa-IR") : "—"} <small>فال</small></strong><div className="credit-breakdown">رایگان: {(profile?.free_remaining || 0).toLocaleString("fa-IR")} <span>·</span> خریداری‌شده: {(profile?.remained_hafez || 0).toLocaleString("fa-IR")}</div><button className="credit-action" type="button" onClick={() => { setMode("traditional"); setView("pay"); }}><Icon name="gift" size={17} /> خرید اعتبار سنتی</button></div>
