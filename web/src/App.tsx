@@ -6,17 +6,22 @@ import {
   fetchAiFal,
   interpretFaal,
   getPackages,
+  getSubscriptionPackages,
+  getSubscriptions,
+  updateSubscriptionIntention,
   getPaymentStatus,
   reconcilePayment,
   getTelegramUser,
   initTelegramUi,
   type Faal,
   type Package,
+  type SubscriptionPackage,
+  type FaalSubscription,
   type Profile,
 } from "./api";
 import "./App.css";
 
-type View = "home" | "pay";
+type View = "home" | "pay" | "subscriptions";
 type Mode = "traditional" | "ai";
 type Theme = "light" | "dark";
 type IconName = "moon" | "sun" | "sparkle" | "book" | "cart" | "home" | "wallet" | "arrow" | "gift" | "help" | "refresh";
@@ -90,6 +95,9 @@ export default function App() {
   const [tgid, setTgid] = useState<number | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [packages, setPackages] = useState<Package[]>([]);
+  const [subscriptionPackages, setSubscriptionPackages] = useState<SubscriptionPackage[]>([]);
+  const [subscriptions, setSubscriptions] = useState<FaalSubscription[]>([]);
+  const [subscriptionIntention, setSubscriptionIntention] = useState("general");
   const [faal, setFaal] = useState<Faal | null>(null);
   const [intention, setIntention] = useState("general");
   const [bootLoading, setBootLoading] = useState(true);
@@ -130,6 +138,13 @@ export default function App() {
         try {
           const pkgs = await getPackages();
           if (!cancelled) setPackages(pkgs);
+          const subscriptionPkgs = await getSubscriptionPackages();
+          if (!cancelled) setSubscriptionPackages(subscriptionPkgs);
+          const subscriptionData = await getSubscriptions();
+          if (!cancelled) {
+            setSubscriptions(subscriptionData.subscriptions);
+            setSubscriptionIntention(subscriptionData.active_subscription?.intention || "general");
+          }
         } catch { /* package list can be retried when opening purchase */ }
       } finally {
         if (!cancelled) setBootLoading(false);
@@ -188,6 +203,61 @@ export default function App() {
         setError("دریافت تعبیر شخصی با مشکل روبه‌رو شد. لطفاً دوباره تلاش کنید.");
       }
     } finally { setLoading(false); }
+  }
+
+  async function refreshSubscriptions() {
+    const data = await getSubscriptions();
+    setSubscriptions(data.subscriptions);
+    setSubscriptionIntention(data.active_subscription?.intention || "general");
+  }
+
+  async function onBuySubscription(p: SubscriptionPackage) {
+    if (!tgid) return;
+    setLoading(true);
+    setError("");
+    try {
+      const { payment_link, invoice_id } = await createPayment(p.id);
+      const wa = (window as any).Telegram?.WebApp;
+      if (wa?.openLink) wa.openLink(payment_link);
+      else window.open(payment_link, "_blank");
+      let paid = false;
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const status = await getPaymentStatus(invoice_id);
+        if (status.status === "PAID") { paid = true; break; }
+      }
+      if (!paid) {
+        try {
+          const reconciled = await reconcilePayment(invoice_id);
+          paid = reconciled.status === "PAID";
+        } catch { /* invoice remains available for later status checks */ }
+      }
+      if (paid) {
+        await refreshSubscriptions();
+        setView("subscriptions");
+        setError("اشتراک شما با موفقیت فعال شد. اولین فال طبق برنامه ارسال می‌شود.");
+      } else {
+        setError("وضعیت پرداخت هنوز نهایی نشده است. فاکتور شما محفوظ است؛ کمی بعد دوباره بررسی کنید.");
+      }
+    } catch (e) {
+      setError(e instanceof Error && e.message === "telegram_auth_failed"
+        ? "اعتبار ورود تلگرام تأیید نشد. برنامه را از داخل ربات دوباره باز کنید."
+        : "در بررسی پرداخت اشتراک مشکلی پیش آمد. لطفاً کمی بعد دوباره تلاش کنید.");
+    } finally { setLoading(false); }
+  }
+
+  async function onChangeSubscriptionIntention(value: string) {
+    const active = subscriptions.find((item) => item.status === "active" && new Date(item.expires_at).getTime() > Date.now());
+    if (!active) return;
+    setSubscriptionIntention(value);
+    try {
+      await updateSubscriptionIntention(active.id, value);
+      setError("نیت اشتراک به‌روزرسانی شد؛ از ارسال بعدی اعمال می‌شود.");
+      await refreshSubscriptions();
+    } catch {
+      setError("ذخیره نیت اشتراک انجام نشد. دوباره تلاش کنید.");
+      setSubscriptionIntention(active.intention || "general");
+    }
   }
 
   async function onBuyPackage(p: Package) {
@@ -379,9 +449,41 @@ export default function App() {
 
       <footer className="footer-note"><span>✧</span> به یادگار از خواجه شیراز <span>✧</span></footer>
 
+      {view === "subscriptions" && (
+        <section className="packages-section subscription-section">
+          <div className="section-title"><div><span className="mini-kicker">همراهی منظم با حافظ</span><h2>اشتراک فال</h2></div><span className="title-sparkle">✧</span></div>
+          {subscriptions.length > 0 && <div className="subscription-history">
+            {subscriptions.map((item) => <article className="subscription-status-card" key={item.id}>
+              <strong>{item.plan === "daily" ? "اشتراک روزانه" : "اشتراک هفتگی"} · {item.content_type === "ai" ? "تعبیر هوشمند" : "فال سنتی"}</strong>
+              <span>وضعیت: {item.status === "active" && new Date(item.expires_at).getTime() > Date.now() ? "فعال" : item.status === "cancelled" ? "لغوشده" : "پایان‌یافته"}</span>
+              <span>اعتبار تا: {new Date(item.expires_at).toLocaleDateString("fa-IR")}</span>
+              {item.status === "active" && new Date(item.expires_at).getTime() > Date.now() && <span>ارسال بعدی: {new Date(item.next_delivery_at).toLocaleString("fa-IR", { dateStyle: "medium", timeStyle: "short" })}</span>}
+              {item.status === "active" && item.content_type === "ai" && new Date(item.expires_at).getTime() > Date.now() && <>
+                <label className="intention-select-label" htmlFor="subscription-intention">نیت تعبیرهای اشتراک</label>
+                <select id="subscription-intention" className="intention-select" value={subscriptionIntention} onChange={(e) => onChangeSubscriptionIntention(e.target.value)}>
+                  <option value="general">عمومی</option><option value="love">عشقی و عاطفی</option><option value="career">کاری و شغلی</option><option value="financial">مالی و اقتصادی</option><option value="education">تحصیلی</option><option value="family">خانوادگی</option><option value="migration">مهاجرت و سفر</option><option value="decision">تصمیم‌گیری</option>
+                </select>
+              </>}
+            </article>)}
+          </div>}
+          <h3 className="subscription-plans-title">انتخاب اشتراک</h3>
+          <div className="subscription-plan-grid">
+            {subscriptionPackages.map((p) => <article className="package-card subscription-plan-card" key={p.id}>
+              <span className="package-count">{p.plan === "daily" ? "روزانه" : "هفتگی"}</span>
+              <h3>{p.content_type === "ai" ? "تعبیر هوشمند" : "فال سنتی"}</h3>
+              <p>{p.amount_toman.toLocaleString("fa-IR")} تومان</p>
+              <small>{p.validity_days === 30 ? "۳۰ روز اعتبار" : "۴ هفته اعتبار"} · ارسال ساعت ۶ صبح</small>
+              <button type="button" disabled={!tgid || loading} onClick={() => onBuySubscription(p)}>{loading ? "..." : "خرید اشتراک"}</button>
+            </article>)}
+          </div>
+          <p className="payment-note">تمدید اشتراک به‌صورت دستی انجام می‌شود؛ پرداخت خودکار یا برداشت دوره‌ای وجود ندارد.</p>
+        </section>
+      )}
+
       <nav className="bottom-nav redesigned-bottom-nav" aria-label="ناوبری اصلی">
         <button className={view === "home" ? "active" : ""} type="button" onClick={() => setView("home")}><Icon name="home" size={19} /><span>فال حافظ</span></button>
         <button className={view === "pay" ? "active" : ""} type="button" onClick={() => setView("pay")}><Icon name="cart" size={19} /><span>خرید اعتبار</span></button>
+        <button className={view === "subscriptions" ? "active" : ""} type="button" onClick={() => setView("subscriptions")}><Icon name="gift" size={19} /><span>اشتراک</span></button>
         <button type="button" onClick={() => setGuideOpen(true)}><Icon name="book" size={19} /><span>راهنما</span></button>
       </nav>
     </main>
