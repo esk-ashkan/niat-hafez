@@ -1,6 +1,7 @@
 import faalsRaw from "../data/faals.json";
 import { createClient } from "@supabase/supabase-js";
 import { getCanonicalPaymentAmount, isVerifiedBlupalInvoice } from "./payment-validation";
+import { validateInterpretation } from "./interpretation-validation";
 
 export interface Env {
   SUPABASE_URL: string;
@@ -260,33 +261,6 @@ const INTENTIONS: Record<string, string> = {
   migration: "مهاجرت و سفر",
   decision: "تصمیم‌گیری",
 };
-
-function validateInterpretation(raw: string): string | null {
-  const text = raw.trim();
-  if (!text || text.length > 5000) return null;
-
-  const lines = text.split(/\r?\n/).map((line) =>
-    line.trim().replace(/^#+\s*/, "").replace(/^\*+|\*+$/g, "").trim()
-  );
-  const headings = [
-    /^(?:[۱1][).．-]\s*)?پیوند با غزل[:：]?$/,
-    /^(?:[۲2][).．-]\s*)?خوانش متناسب با نیت[:：]?$/,
-    /^(?:[۳3][).．-]\s*)?نکتهٔ تأملی[:：]?$/,
-  ];
-
-  const positions = headings.map((pattern) => lines.findIndex((line) => pattern.test(line)));
-  if (positions.some((position) => position < 0)) return null;
-  if (!(positions[0] < positions[1] && positions[1] < positions[2])) return null;
-
-  for (let i = 0; i < positions.length; i++) {
-    const end = i + 1 < positions.length ? positions[i + 1] : lines.length;
-    const section = lines.slice(positions[i] + 1, end).join(" ").trim();
-    if (section.length < 20) return null;
-  }
-
-  return text;
-}
-
 
 async function requestInterpretation(
   provider: "groq" | "apinex",
