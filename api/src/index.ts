@@ -283,7 +283,14 @@ async function requestInterpretation(
       body: JSON.stringify({
         model,
         temperature: 0.55,
-        max_tokens: 700,
+        ...(provider === "groq"
+          ? {
+              // GPT-OSS spends part of its completion budget on reasoning.
+              // Keep reasoning concise and leave enough budget for the Persian answer.
+              max_completion_tokens: 1600,
+              reasoning_effort: "low",
+            }
+          : { max_tokens: 700 }),
         messages: [
           {
             role: "system",
