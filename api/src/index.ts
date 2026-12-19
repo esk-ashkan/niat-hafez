@@ -1097,34 +1097,85 @@ export default {
   ,
   async scheduled(_controller: { cron: string; scheduledTime: number }, env: Env, _ctx: { waitUntil: (promise: Promise<unknown>) => void }) {
     const now = new Date();
-    // Cron runs every minute. Due timestamps are calculated in Asia/Tehran;
-    // querying by UTC instant also catches up safely after a delayed invocation.
+    const nowIso = now.toISOString();
     const client = sb(env);
-    const { data: due, error } = await client.from("faal_subscriptions").select("*")
-      .eq("status", "active").lte("next_delivery_at", now.toISOString()).limit(100);
-    if (error) throw error;
+
+    // Step 1: materialize every due calendar occurrence. Advancing the
+    // subscription cursor is transactional in the reserve RPC.
+    const { data: due, error: dueError } = await client
+      .from("faal_subscriptions")
+      .select("*")
+      .eq("status", "active")
+      .lte("next_delivery_at", nowIso)
+      .order("next_delivery_at", { ascending: true })
+      .limit(100);
+    if (dueError) throw dueError;
+
     for (const subscription of due || []) {
       const scheduledFor = new Date(subscription.next_delivery_at);
-      if (scheduledFor >= new Date(subscription.expires_at)) {
-        await client.from("faal_subscriptions").update({ status: "expired", updated_at: now.toISOString() }).eq("id", subscription.id);
+      const expiresAt = new Date(subscription.expires_at);
+      if (scheduledFor >= expiresAt) {
+        await client.from("faal_subscriptions")
+          .update({ status: "expired", updated_at: nowIso }).eq("id", subscription.id);
         continue;
       }
+
       const next = followingTehranDelivery(scheduledFor, subscription.plan);
-      const nextValue = next < new Date(subscription.expires_at) ? next.toISOString() : subscription.expires_at;
-      const { data: reservation, error: reserveError } = await client.rpc("reserve_faal_subscription_delivery", {
-        p_subscription_id: subscription.id, p_scheduled_for: scheduledFor.toISOString(),
-        p_next_delivery_at: nextValue,
-      });
-      if (reserveError) { console.error("SUBSCRIPTION_RESERVE_FAILED", reserveError.message); continue; }
-      if (!reservation?.ok) continue;
-      if (next >= new Date(subscription.expires_at)) {
-        await client.from("faal_subscriptions").update({ status: "expired", updated_at: now.toISOString() }).eq("id", subscription.id);
+      const nextValue = next < expiresAt ? next.toISOString() : subscription.expires_at;
+      const { data: reservation, error: reserveError } = await client.rpc(
+        "reserve_faal_subscription_delivery",
+        {
+          p_subscription_id: subscription.id,
+          p_scheduled_for: scheduledFor.toISOString(),
+          p_next_delivery_at: nextValue,
+        }
+      );
+      if (reserveError) {
+        console.error("SUBSCRIPTION_RESERVE_FAILED", subscription.id, reserveError.message);
+        continue;
       }
-      const deliveryId = reservation.delivery_id;
-      const { data: claimed, error: claimError } = await client.rpc("claim_faal_subscription_delivery", { p_delivery_id: deliveryId });
-      if (claimError || !claimed?.length) continue;
+      if (!reservation?.ok) continue;
+
+      // Preserve the last in-validity occurrence; the subscription can expire
+      // now because the reserved delivery is stored independently.
+      if (next >= expiresAt) {
+        const { error: expireError } = await client.from("faal_subscriptions")
+          .update({ status: "expired", updated_at: nowIso }).eq("id", subscription.id);
+        if (expireError) console.error("SUBSCRIPTION_EXPIRY_UPDATE_FAILED", expireError.message);
+      }
+    }
+
+    // Step 2: retry pending/failed deliveries and reclaim processing leases
+    // abandoned by a terminated Worker. Failed retries are delayed by lease_until.
+    const { data: retryQueue, error: retryError } = await client
+      .from("faal_subscription_deliveries")
+      .select("id")
+      .or(`status.eq.pending,and(status.eq.failed,lease_until.lte.${nowIso}),and(status.eq.processing,lease_until.lt.${nowIso})`)
+      .order("scheduled_for", { ascending: true })
+      .limit(100);
+    if (retryError) throw retryError;
+
+    for (const item of retryQueue || []) {
+      const { data: claimed, error: claimError } = await client.rpc(
+        "claim_faal_subscription_delivery",
+        { p_delivery_id: item.id }
+      );
+      if (claimError) {
+        console.error("SUBSCRIPTION_CLAIM_FAILED", item.id, claimError.message);
+        continue;
+      }
+      if (!claimed?.length) continue;
+
       const delivery = claimed[0];
       try {
+        const { data: subscription, error: subscriptionError } = await client
+          .from("faal_subscriptions")
+          .select("*")
+          .eq("id", delivery.subscription_id)
+          .maybeSingle();
+        if (subscriptionError) throw subscriptionError;
+        if (!subscription) throw new Error("subscription_not_found");
+
         let payload = delivery.payload as { title: string; poem: string; interpretation: string } | null;
         if (!payload) {
           const faal = randomFaal();
@@ -1135,24 +1186,42 @@ export default {
             interpretation = enhanced.text;
           }
           payload = { title: faal.title, poem: faal.poem, interpretation };
-          const { error: saveError } = await client.from("faal_subscription_deliveries")
-            .update({ payload }).eq("id", deliveryId);
+          const { error: saveError } = await client
+            .from("faal_subscription_deliveries")
+            .update({ payload })
+            .eq("id", delivery.id);
           if (saveError) throw saveError;
         }
-        const message = `🌿 فال روزانه حافظ\n\n${payload.title}\n\n${payload.poem}\n\n✨ تعبیر فال\n${payload.interpretation}\n\nبرای تأمل و سرگرمی.`;
+
+        const message = `🌿 فال حافظ شما\n\n${payload.title}\n\n${payload.poem}\n\n✨ تعبیر فال\n${payload.interpretation}\n\nبرای تأمل و سرگرمی.`;
         const sent = await tgApi(env, "sendMessage", { chat_id: subscription.tgid, text: message });
         const messageId = (sent as any)?.result?.message_id;
-        const { error: sentError } = await client.from("faal_subscription_deliveries").update({
-          status: "sent", sent_at: new Date().toISOString(),
-          telegram_message_id: messageId == null ? null : String(messageId), lease_until: null,
-        }).eq("id", deliveryId);
+        const { error: sentError } = await client
+          .from("faal_subscription_deliveries")
+          .update({
+            status: "sent",
+            sent_at: new Date().toISOString(),
+            telegram_message_id: messageId == null ? null : String(messageId),
+            lease_until: null,
+            error_message: null,
+          })
+          .eq("id", delivery.id);
         if (sentError) throw sentError;
       } catch (error) {
-        await client.from("faal_subscription_deliveries").update({
-          status: "failed", error_message: error instanceof Error ? error.message.slice(0, 1000) : String(error).slice(0, 1000),
-          lease_until: null,
-        }).eq("id", deliveryId);
-        console.error("SUBSCRIPTION_DELIVERY_FAILED", subscription.id, error);
+        const attempts = Number(delivery.attempt_count || 1);
+        const retryMinutes = Math.min(60, Math.pow(2, Math.min(attempts, 6)));
+        const retryAt = new Date(Date.now() + retryMinutes * 60_000).toISOString();
+        const message = error instanceof Error ? error.message : String(error);
+        const { error: failError } = await client
+          .from("faal_subscription_deliveries")
+          .update({
+            status: "failed",
+            error_message: message.slice(0, 1000),
+            lease_until: retryAt,
+          })
+          .eq("id", delivery.id);
+        if (failError) console.error("SUBSCRIPTION_FAILURE_STATE_SAVE_FAILED", failError.message);
+        console.error("SUBSCRIPTION_DELIVERY_FAILED", delivery.id, message);
       }
     }
   }
