@@ -27,9 +27,20 @@ create table if not exists public.faal_subscriptions (
   check (expires_at > activated_at)
 );
 
-alter table public.faal_subscription_payments
-  add constraint faal_subscription_payments_subscription_fk
-  foreign key (subscription_id) references public.faal_subscriptions(id);
+do $
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'faal_subscription_payments_subscription_fk'
+      and conrelid = 'public.faal_subscription_payments'::regclass
+  ) then
+    alter table public.faal_subscription_payments
+      add constraint faal_subscription_payments_subscription_fk
+      foreign key (subscription_id) references public.faal_subscriptions(id);
+  end if;
+end;
+$;
 
 create index if not exists faal_subscriptions_due_idx
   on public.faal_subscriptions(next_delivery_at)
@@ -216,6 +227,11 @@ begin
   return found;
 end;
 $$;
+
+-- Keep the tables inaccessible through the public Data API by default.
+alter table public.faal_subscription_payments enable row level security;
+alter table public.faal_subscriptions enable row level security;
+alter table public.faal_subscription_deliveries enable row level security;
 
 revoke all on public.faal_subscription_payments from public, anon, authenticated;
 revoke all on public.faal_subscriptions from public, anon, authenticated;
