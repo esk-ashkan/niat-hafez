@@ -548,15 +548,20 @@ async function recordMarketingEvent(
   eventName: "bot_started" | "mini_app_opened" | "first_faal" | "first_payment",
   metadata: Record<string, unknown> = {}
 ) {
-  const { data: attribution, error: lookupError } = await sb(env)
-    .from("marketing_attributions").select("tgid").eq("tgid", tgid).maybeSingle();
-  if (lookupError) throw lookupError;
-  if (!attribution) return;
-  const { error } = await sb(env).from("marketing_events").upsert(
-    { tgid, event_name: eventName, metadata },
-    { onConflict: "tgid,event_name", ignoreDuplicates: true }
-  );
-  if (error) throw error;
+  try {
+    const { data: attribution, error: lookupError } = await sb(env)
+      .from("marketing_attributions").select("tgid").eq("tgid", tgid).maybeSingle();
+    if (lookupError) throw lookupError;
+    if (!attribution) return;
+    const { error } = await sb(env).from("marketing_events").upsert(
+      { tgid, event_name: eventName, metadata },
+      { onConflict: "tgid,event_name", ignoreDuplicates: true }
+    );
+    if (error) throw error;
+  } catch (error) {
+    // Analytics must never interrupt a reading, payment, or bot response.
+    console.error("MARKETING_EVENT_RECORD_FAILED:", eventName, error instanceof Error ? error.message : String(error));
+  }
 }
 
 async function captureMarketingStart(env: Env, user: TelegramUser, startParam: string) {
@@ -589,13 +594,18 @@ async function handleTelegramUpdate(env: Env, update: any) {
     const startParam = text.trim().split(/\s+/, 2)[1] || "";
     const telegramUser = msg.from as TelegramUser | undefined;
     if (telegramUser?.id && Number.isSafeInteger(telegramUser.id)) {
-      await ensureProfile(env, {
-        tgid: telegramUser.id,
-        username: telegramUser.username ?? null,
-        first_name: telegramUser.first_name ?? null,
-        last_name: telegramUser.last_name ?? null,
-      });
-      await captureMarketingStart(env, telegramUser, startParam);
+      try {
+        await ensureProfile(env, {
+          tgid: telegramUser.id,
+          username: telegramUser.username ?? null,
+          first_name: telegramUser.first_name ?? null,
+          last_name: telegramUser.last_name ?? null,
+        });
+        await captureMarketingStart(env, telegramUser, startParam);
+      } catch (error) {
+        // Bot onboarding remains available even if attribution storage is unavailable.
+        console.error("MARKETING_ATTRIBUTION_CAPTURE_FAILED:", error instanceof Error ? error.message : String(error));
+      }
     }
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
