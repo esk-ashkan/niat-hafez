@@ -542,6 +542,34 @@ async function tgApi(env: Env, method: string, body: unknown) {
   return data;
 }
 
+async function recordMarketingEvent(
+  env: Env,
+  tgid: number,
+  eventName: "bot_started" | "mini_app_opened" | "first_faal" | "first_payment",
+  metadata: Record<string, unknown> = {}
+) {
+  const { data: attribution, error: lookupError } = await sb(env)
+    .from("marketing_attributions").select("tgid").eq("tgid", tgid).maybeSingle();
+  if (lookupError) throw lookupError;
+  if (!attribution) return;
+  const { error } = await sb(env).from("marketing_events").upsert(
+    { tgid, event_name: eventName, metadata },
+    { onConflict: "tgid,event_name", ignoreDuplicates: true }
+  );
+  if (error) throw error;
+}
+
+async function captureMarketingStart(env: Env, user: TelegramUser, startParam: string) {
+  if (!/^ads_[a-z0-9_-]{1,55}$/i.test(startParam)) return;
+  const campaign = startParam.toLowerCase();
+  const { error } = await sb(env).from("marketing_attributions").upsert(
+    { tgid: user.id, source: "adsgram", campaign, start_param: campaign },
+    { onConflict: "tgid", ignoreDuplicates: true }
+  );
+  if (error) throw error;
+  await recordMarketingEvent(env, user.id, "bot_started", { campaign });
+}
+
 function escapeTelegramHtml(value: string) {
   return value
     .replace(/&/g, "&amp;")
@@ -557,7 +585,18 @@ async function handleTelegramUpdate(env: Env, update: any) {
   const chatId = msg.chat.id;
   const webAppUrl = env.WEB_APP_URL || "https://niat-hafez.pages.dev";
 
-  if (text.startsWith("/start")) {
+  if (/^\/start(?:\s|$)/i.test(text)) {
+    const startParam = text.trim().split(/\s+/, 2)[1] || "";
+    const telegramUser = msg.from as TelegramUser | undefined;
+    if (telegramUser?.id && Number.isSafeInteger(telegramUser.id)) {
+      await ensureProfile(env, {
+        tgid: telegramUser.id,
+        username: telegramUser.username ?? null,
+        first_name: telegramUser.first_name ?? null,
+        last_name: telegramUser.last_name ?? null,
+      });
+      await captureMarketingStart(env, telegramUser, startParam);
+    }
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
       text:
@@ -624,6 +663,7 @@ async function handleTelegramUpdate(env: Env, update: any) {
     }
 
     const faal = randomFaal();
+    await recordMarketingEvent(env, telegramUser.id, "first_faal", { content_type: "traditional", channel: "bot_command" });
     const balances = publicProfile(consumed.profile);
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
@@ -768,6 +808,7 @@ export default {
           return json({ error: "rate_limited" }, 429);
         }
         const profile = await ensureProfile(env, { tgid: user.id, username: user.username, first_name: user.first_name, last_name: user.last_name });
+        await recordMarketingEvent(env, user.id, "mini_app_opened");
         return json({ profile: publicProfile(profile) });
       }
 
@@ -789,6 +830,7 @@ export default {
         const faal = randomFaal();
         const spent = await consumeCredit(env, tgid);
         if (!spent.ok) return json({ error: spent.error || "no_credit", profile: spent.profile ? publicProfile(spent.profile) : null }, 402);
+        await recordMarketingEvent(env, tgid, "first_faal", { content_type: "traditional" });
         return json({ faal: { ...faal, aiEnhanced: false }, profile: publicProfile(spent.profile!) });
       }
 
@@ -809,6 +851,7 @@ export default {
         if (!enhanced) return json({ error: "ai_unavailable" }, 503);
         const spent = await consumeAiCredit(env, tgid);
         if (!spent.ok) return json({ error: spent.error || "no_ai_credit", profile: spent.profile ? publicProfile(spent.profile) : null }, 402);
+        await recordMarketingEvent(env, tgid, "first_faal", { content_type: "ai" });
         return json({ faal: { ...original, interpretation: enhanced.text, defaultInterpretation: original.interpretation, aiEnhanced: true, interpretationProvider: enhanced.provider, intention }, profile: publicProfile(spent.profile!) });
       }
 
@@ -831,6 +874,7 @@ export default {
         if (!enhanced) return json({ error: "ai_unavailable" }, 503);
         const spent = await consumeAiCredit(env, user.id);
         if (!spent.ok) return json({ error: spent.error || "no_ai_credit", profile: spent.profile ? publicProfile(spent.profile) : null }, 402);
+        await recordMarketingEvent(env, user.id, "first_faal", { content_type: "ai" });
         return json({ faal: { ...original, interpretation: enhanced.text, defaultInterpretation: original.interpretation, aiEnhanced: true, interpretationProvider: enhanced.provider, intention }, profile: publicProfile(spent.profile!) });
       }
 
@@ -1000,12 +1044,14 @@ export default {
           });
           if (activationError) throw activationError;
           if (!result?.ok) return json({ error: result?.reason || "subscription_activation_failed" }, 400);
+          await recordMarketingEvent(env, Number(subscriptionPay.tgid), "first_payment", { payment_type: "subscription", plan: subscriptionPay.plan, content_type: subscriptionPay.content_type });
           return json({ received: true, subscription_id: result.subscription_id, already_paid: result.already_paid });
         }
         const result = pkg!.service === "ai"
           ? await processPaidAiPayment(env, invoiceId)
           : await processPaidPayment(env, invoiceId);
         if (!result.ok) return json({ error: result.reason || "payment_processing_failed" }, 400);
+        await recordMarketingEvent(env, Number(pay.tgid), "first_payment", { payment_type: "credits", package_id: pay.package_id });
         return json({ received: true, granted: result.granted, already_paid: result.already_paid });
       }
 
@@ -1098,10 +1144,12 @@ export default {
           });
           if (activationError) throw activationError;
           if (!result?.ok) return json({ error: result?.reason || "subscription_activation_failed" }, 400);
+          await recordMarketingEvent(env, user.id, "first_payment", { payment_type: "subscription", plan: subscriptionPay.plan, content_type: subscriptionPay.content_type });
           return json({ status: "PAID", subscription_id: result.subscription_id, already_paid: result.already_paid });
         }
         const result = pkg!.service === "ai" ? await processPaidAiPayment(env, invoiceId) : await processPaidPayment(env, invoiceId);
         if (!result.ok) return json({ error: result.reason || "payment_processing_failed" }, 400);
+        await recordMarketingEvent(env, user.id, "first_payment", { payment_type: "credits", package_id: pay!.package_id });
         return json({ status: "PAID", granted: result.granted, already_paid: result.already_paid });
       }
 
