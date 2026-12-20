@@ -2,7 +2,7 @@
 -- This migration is additive and safe to re-run.
 
 create table if not exists public.marketing_attributions (
-  tgid bigint primary key references public.profile(tgid) on delete cascade,
+  tgid bigint primary key,
   source text not null check (source in ('adsgram')),
   campaign text not null check (campaign ~ '^ads_[a-z0-9_-]{1,55}$'),
   start_param text not null,
