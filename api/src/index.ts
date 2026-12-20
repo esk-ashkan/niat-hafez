@@ -116,6 +116,7 @@ type TelegramUser = {
   username?: string;
   first_name?: string;
   last_name?: string;
+  start_param?: string;
 };
 
 function toHex(bytes: ArrayBuffer): string {
@@ -173,6 +174,9 @@ async function authenticateTelegram(request: Request, env: Env): Promise<Telegra
   try {
     const user = JSON.parse(users[0]) as TelegramUser;
     if (!Number.isSafeInteger(user.id) || user.id <= 0) return null;
+    const startParams = params.getAll("start_param");
+    if (startParams.length > 1) return null;
+    user.start_param = startParams[0] || undefined;
     return user;
   } catch {
     return null;
@@ -572,7 +576,10 @@ async function captureMarketingStart(env: Env, user: TelegramUser, startParam: s
     { onConflict: "tgid", ignoreDuplicates: true }
   );
   if (error) throw error;
-  await recordMarketingEvent(env, user.id, "bot_started", { campaign });
+  const { data: firstTouch, error: readError } = await sb(env)
+    .from("marketing_attributions").select("campaign").eq("tgid", user.id).single();
+  if (readError) throw readError;
+  await recordMarketingEvent(env, user.id, "bot_started", { campaign: firstTouch.campaign });
 }
 
 function escapeTelegramHtml(value: string) {
@@ -812,6 +819,7 @@ export default {
           return json({ error: "rate_limited" }, 429);
         }
         const profile = await ensureProfile(env, { tgid: user.id, username: user.username, first_name: user.first_name, last_name: user.last_name });
+        if (user.start_param) await captureMarketingStart(env, user, user.start_param);
         await recordMarketingEvent(env, user.id, "mini_app_opened");
         return json({ profile: publicProfile(profile) });
       }
