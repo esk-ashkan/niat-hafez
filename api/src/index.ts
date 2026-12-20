@@ -595,12 +595,6 @@ async function handleTelegramUpdate(env: Env, update: any) {
     const telegramUser = msg.from as TelegramUser | undefined;
     if (telegramUser?.id && Number.isSafeInteger(telegramUser.id)) {
       try {
-        await ensureProfile(env, {
-          tgid: telegramUser.id,
-          username: telegramUser.username ?? null,
-          first_name: telegramUser.first_name ?? null,
-          last_name: telegramUser.last_name ?? null,
-        });
         await captureMarketingStart(env, telegramUser, startParam);
       } catch (error) {
         // Bot onboarding remains available even if attribution storage is unavailable.
