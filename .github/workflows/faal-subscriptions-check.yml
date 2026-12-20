@@ -67,6 +67,14 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612190001_faal_subscriptions.sql
+      - name: Apply marketing attribution migration
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612200001_marketing_attribution.sql
+      - name: Verify marketing migration is retry-safe
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612200001_marketing_attribution.sql
       - name: Test subscription RPCs, RLS and retry leases
         env:
           PGPASSWORD: postgres
