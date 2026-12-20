@@ -19,6 +19,31 @@ begin
     raise exception 'RLS is not enabled on faal_subscriptions';
   end if;
 
+  if not (select relrowsecurity from pg_class where oid='public.marketing_attributions'::regclass)
+     or not (select relrowsecurity from pg_class where oid='public.marketing_events'::regclass) then
+    raise exception 'marketing attribution RLS is not enabled';
+  end if;
+
+  insert into public.marketing_attributions(tgid, source, campaign, start_param)
+  values (424242, 'adsgram', 'ads_iran_traditional', 'ads_iran_traditional')
+  on conflict (tgid) do nothing;
+  insert into public.marketing_attributions(tgid, source, campaign, start_param)
+  values (424242, 'adsgram', 'ads_diaspora_ai', 'ads_diaspora_ai')
+  on conflict (tgid) do nothing;
+  if (select campaign from public.marketing_attributions where tgid=424242) <> 'ads_iran_traditional' then
+    raise exception 'first-touch attribution was overwritten';
+  end if;
+
+  insert into public.marketing_events(tgid, event_name, metadata)
+  values (424242, 'bot_started', '{"campaign":"ads_iran_traditional"}'::jsonb)
+  on conflict (tgid, event_name) do nothing;
+  insert into public.marketing_events(tgid, event_name, metadata)
+  values (424242, 'bot_started', '{"campaign":"ads_diaspora_ai"}'::jsonb)
+  on conflict (tgid, event_name) do nothing;
+  if (select count(*) from public.marketing_events where tgid=424242 and event_name='bot_started') <> 1 then
+    raise exception 'marketing first-event idempotency failed';
+  end if;
+
   if has_function_privilege('anon', 'public.activate_faal_subscription(bigint,timestamp with time zone,timestamp with time zone,timestamp with time zone)', 'EXECUTE')
      or has_function_privilege('authenticated', 'public.activate_faal_subscription(bigint,timestamp with time zone,timestamp with time zone,timestamp with time zone)', 'EXECUTE')
      or not has_function_privilege('service_role', 'public.activate_faal_subscription(bigint,timestamp with time zone,timestamp with time zone,timestamp with time zone)', 'EXECUTE') then
