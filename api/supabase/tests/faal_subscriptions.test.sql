@@ -34,6 +34,12 @@ begin
     raise exception 'first-touch attribution was overwritten';
   end if;
 
+  insert into public.marketing_attributions(tgid, source, campaign, start_param)
+  values (424243, 'telegram_ads', 'ads_telegram_iran_traditional', 'ads_telegram_iran_traditional');
+  if (select source from public.marketing_attributions where tgid=424243) <> 'telegram_ads' then
+    raise exception 'official Telegram Ads source was not stored';
+  end if;
+
   insert into public.marketing_events(tgid, event_name, metadata)
   values (424242, 'bot_started', '{"campaign":"ads_iran_traditional"}'::jsonb)
   on conflict (tgid, event_name) do nothing;
