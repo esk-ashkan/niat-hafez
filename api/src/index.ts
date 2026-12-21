@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { getCanonicalPaymentAmount, isVerifiedBlupalInvoice } from "./payment-validation";
 import { validateInterpretation } from "./interpretation-validation";
 import { getInterpretationProviders, type InterpretationProvider, type InterpretationProviderSlot } from "./interpretation-providers";
+import { parseMarketingStartParam } from "./marketing-attribution";
 
 export interface Env {
   SUPABASE_URL: string;
@@ -569,11 +570,11 @@ async function recordMarketingEvent(
 }
 
 async function captureMarketingStart(env: Env, user: TelegramUser, startParam: string) {
-  if (!/^ads_[a-z0-9_-]{1,55}$/i.test(startParam)) return;
-  const campaign = startParam.toLowerCase();
+  const attribution = parseMarketingStartParam(startParam);
+  if (!attribution) return;
+  const { campaign, source } = attribution;
   // Campaign prefixes classify the acquisition source; this is campaign tagging,
   // not cryptographic proof of the platform that delivered the click.
-  const source = campaign.startsWith("ads_telegram_") ? "telegram_ads" : "adsgram";
   const { error } = await sb(env).from("marketing_attributions").upsert(
     { tgid: user.id, source, campaign, start_param: campaign },
     { onConflict: "tgid", ignoreDuplicates: true }
