@@ -571,8 +571,11 @@ async function recordMarketingEvent(
 async function captureMarketingStart(env: Env, user: TelegramUser, startParam: string) {
   if (!/^ads_[a-z0-9_-]{1,55}$/i.test(startParam)) return;
   const campaign = startParam.toLowerCase();
+  // Campaign prefixes classify the acquisition source; this is campaign tagging,
+  // not cryptographic proof of the platform that delivered the click.
+  const source = campaign.startsWith("ads_telegram_") ? "telegram_ads" : "adsgram";
   const { error } = await sb(env).from("marketing_attributions").upsert(
-    { tgid: user.id, source: "adsgram", campaign, start_param: campaign },
+    { tgid: user.id, source, campaign, start_param: campaign },
     { onConflict: "tgid", ignoreDuplicates: true }
   );
   if (error) throw error;
