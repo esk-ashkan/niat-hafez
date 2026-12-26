@@ -8,6 +8,7 @@ on:
       - feature/one-tap-free-faal
       - feature/subscription-delivery-idempotency
       - feature/subscription-delivery-state-guard
+      - feature/subscription-send-claim-guard
     paths:
       - "api/**"
       - "api/supabase/tests/marketing_events.test.sql"
