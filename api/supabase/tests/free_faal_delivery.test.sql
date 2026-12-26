@@ -5,6 +5,7 @@ do $$
 declare
   v_first jsonb;
   v_duplicate jsonb;
+  v_conflict jsonb;
   v_delivery_id uuid;
   v_claimed integer;
   v_completed boolean;
@@ -30,6 +31,7 @@ begin
   end if;
 
   update public.profile set free_remaining=3, remained_hafez=0 where tgid=424242;
+  update public.profile set free_remaining=3, remained_hafez=0 where tgid=424243;
   v_before := (select free_remaining from public.profile where tgid=424242);
 
   v_first := public.reserve_free_faal_delivery(
@@ -54,8 +56,27 @@ begin
      or (v_duplicate->>'delivery_id')::uuid <> v_delivery_id then
     raise exception 'duplicate reservation was not idempotent: %', v_duplicate;
   end if;
+  if v_duplicate->'payload'->>'title' <> 'غزل آزمایشی' then
+    raise exception 'duplicate request replaced the original saved payload';
+  end if;
   if (select free_remaining from public.profile where tgid=424242) <> v_before - 1 then
     raise exception 'duplicate reservation consumed a second credit';
+  end if;
+
+  -- Reusing another user's request key must not reveal the saved payload or
+  -- delivery identifier, and must not consume the second user's credit.
+  v_conflict := public.reserve_free_faal_delivery(
+    'test:onboarding:424242:1001', 424243,
+    '{"title":"cross-user payload","poem":"x","interpretation":"x"}'::jsonb
+  );
+  if coalesce((v_conflict->>'ok')::boolean, true) is not false
+     or v_conflict->>'reason' <> 'request_key_conflict'
+     or v_conflict ? 'payload'
+     or v_conflict ? 'delivery_id' then
+    raise exception 'cross-user request-key reuse was not rejected safely: %', v_conflict;
+  end if;
+  if (select free_remaining from public.profile where tgid=424243) <> 3 then
+    raise exception 'cross-user request-key conflict consumed a credit';
   end if;
 
   select count(*) into v_claimed
