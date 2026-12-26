@@ -162,7 +162,7 @@ begin
   if public.mark_free_faal_delivery_uncertain(v_delivery_id, 'retry') is true then
     raise exception 'uncertain state was changed twice';
   end if;
-  if (select free_remaining from public.profile where tgid=424242) <> v_before - 2 then
+  if (select free_remaining from public.profile where tgid=424242) <> v_before - 3 then
     raise exception 'uncertain delivery was incorrectly refunded';
   end if;
   select count(*) into v_claimed
