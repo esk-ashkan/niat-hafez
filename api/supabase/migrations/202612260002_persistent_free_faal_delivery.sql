@@ -48,6 +48,12 @@ begin
   where request_key = p_request_key;
 
   if found then
+    -- An idempotency key is scoped to its original Telegram user. Do not
+    -- disclose another user's saved reading if a key is reused incorrectly.
+    if v_delivery.tgid <> p_tgid then
+      return jsonb_build_object('ok', false, 'reason', 'request_key_conflict');
+    end if;
+
     -- A Worker may have stopped after claiming the request but before saving
     -- Telegram's response. After the send window, surface it as uncertain;
     -- never auto-send again because Telegram may already have accepted it.
