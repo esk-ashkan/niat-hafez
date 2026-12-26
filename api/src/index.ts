@@ -1385,21 +1385,46 @@ export default {
       }
     }
 
-    // Expired processing leases have an unknown Telegram outcome. Convert them
-    // to terminal uncertain records instead of automatically resending them.
-    const { data: staleDeliveries, error: staleError } = await client
+    // A stale processing lease is still pre-send: safely make it retryable.
+    // The attempt-count fence prevents the old worker from crossing the send
+    // boundary after a newer attempt has claimed this occurrence.
+    const { data: stalePreparing, error: preparingError } = await client
       .from("faal_subscription_deliveries")
       .select("id")
       .eq("status", "processing")
       .lt("lease_until", nowIso)
       .limit(100);
-    if (staleError) throw staleError;
+    if (preparingError) throw preparingError;
 
-    for (const item of staleDeliveries || []) {
+    for (const item of stalePreparing || []) {
+      const { error: resetError } = await client
+        .from("faal_subscription_deliveries")
+        .update({
+          status: "failed",
+          lease_until: nowIso,
+          error_message: "pre_send_lease_expired_safe_to_retry",
+        })
+        .eq("id", item.id)
+        .eq("status", "processing")
+        .lt("lease_until", nowIso);
+      if (resetError) console.error("SUBSCRIPTION_PRE_SEND_LEASE_RESET_FAILED", item.id, resetError.message);
+    }
+
+    // Only a stale lease after the atomic send transition has an unknown
+    // Telegram outcome and must become terminally uncertain.
+    const { data: staleSending, error: sendingError } = await client
+      .from("faal_subscription_deliveries")
+      .select("id")
+      .eq("status", "sending")
+      .lt("lease_until", nowIso)
+      .limit(100);
+    if (sendingError) throw sendingError;
+
+    for (const item of staleSending || []) {
       try {
         const { error: uncertainError } = await client.rpc("mark_faal_subscription_delivery_uncertain", {
           p_delivery_id: item.id,
-          p_error_message: "processing_lease_expired_unknown_telegram_outcome",
+          p_error_message: "sending_lease_expired_unknown_telegram_outcome",
         });
         if (uncertainError) console.error("SUBSCRIPTION_UNCERTAIN_STATE_SAVE_FAILED", item.id, uncertainError.message);
       } catch (error) {
@@ -1438,7 +1463,7 @@ export default {
         return new Date(Date.now() + retryMinutes * 60_000).toISOString();
       };
 
-      const saveFailedForRetry = async (error: unknown) => {
+      const saveFailedForRetry = async (error: unknown, expectedStatus: "processing" | "sending") => {
         const message = error instanceof Error ? error.message : String(error);
         const { data: failedRow, error: failError } = await client
           .from("faal_subscription_deliveries")
@@ -1448,7 +1473,8 @@ export default {
             lease_until: retryAt(),
           })
           .eq("id", delivery.id)
-          .eq("status", "processing")
+          .eq("status", expectedStatus)
+          .eq("attempt_count", delivery.attempt_count)
           .select("id")
           .maybeSingle();
         if (failError) {
@@ -1456,7 +1482,7 @@ export default {
         } else if (!failedRow) {
           // A stale-lease sweep may already have moved this occurrence to uncertain.
           // Never turn that terminal state back into a retryable failure.
-          console.error("SUBSCRIPTION_FAILURE_STATE_NOT_UPDATED", delivery.id, "delivery is no longer processing");
+          console.error("SUBSCRIPTION_FAILURE_STATE_NOT_UPDATED", delivery.id, `delivery is no longer ${expectedStatus}`);
         }
         console.error("SUBSCRIPTION_DELIVERY_FAILED", delivery.id, message);
       };
@@ -1493,14 +1519,35 @@ export default {
             interpretation = enhanced.text;
           }
           payload = { title: faal.title, poem: faal.poem, interpretation };
-          const { error: saveError } = await client
+          const { data: payloadRow, error: saveError } = await client
             .from("faal_subscription_deliveries")
             .update({ payload })
-            .eq("id", delivery.id);
+            .eq("id", delivery.id)
+            .eq("status", "processing")
+            .eq("attempt_count", delivery.attempt_count)
+            .select("id")
+            .maybeSingle();
           if (saveError) throw saveError;
+          if (!payloadRow) throw new Error("delivery_claim_lost_before_payload_save");
         }
       } catch (error) {
-        await saveFailedForRetry(error);
+        await saveFailedForRetry(error, "processing");
+        continue;
+      }
+
+      // Atomically cross the send boundary. The attempt counter fences off an
+      // older worker if its pre-send lease expired and another attempt claimed
+      // the same occurrence.
+      const { data: sendStarted, error: sendStartError } = await client.rpc(
+        "start_faal_subscription_delivery_send",
+        { p_delivery_id: delivery.id, p_attempt_count: delivery.attempt_count }
+      );
+      if (sendStartError) {
+        console.error("SUBSCRIPTION_SEND_CLAIM_FAILED", delivery.id, sendStartError.message);
+        continue;
+      }
+      if (sendStarted !== true) {
+        console.error("SUBSCRIPTION_SEND_CLAIM_LOST", delivery.id, delivery.attempt_count);
         continue;
       }
 
@@ -1512,7 +1559,7 @@ export default {
         const reason = error instanceof Error ? error.message : String(error);
         if (error instanceof TelegramApiRejectedError) {
           // Telegram explicitly rejected the request, so retrying cannot duplicate a message.
-          await saveFailedForRetry(error);
+          await saveFailedForRetry(error, "sending");
         } else {
           // A timeout, connection loss, or malformed response does not prove that
           // Telegram rejected the send. Never automatically send this occurrence again.
@@ -1540,7 +1587,8 @@ export default {
             error_message: null,
           })
           .eq("id", delivery.id)
-          .eq("status", "processing")
+          .eq("status", "sending")
+          .eq("attempt_count", delivery.attempt_count)
           .select("id")
           .maybeSingle();
         if (sentError) throw sentError;
