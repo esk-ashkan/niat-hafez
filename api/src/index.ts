@@ -671,16 +671,18 @@ async function handleTelegramUpdate(env: Env, update: any) {
       return;
     }
 
+    // Finish fallible profile reads and message preparation before claiming the
+    // delivery. Once claimed, the next operation should be the Telegram send.
+    const currentProfile = await getProfile(env, user.id);
+    const balances = publicProfile(currentProfile ?? profile);
+    const payload = reservation.payload as { title: string; poem: string; interpretation: string };
+
     const { data: claimed, error: claimError } = await sb(env).rpc("claim_free_faal_delivery", {
       p_delivery_id: deliveryId,
     });
     if (claimError) throw new Error("free_faal_claim_failed: " + claimError.message);
     const delivery = Array.isArray(claimed) ? claimed[0] : null;
     if (!delivery) return; // Another concurrent callback already owns the send.
-
-    const payload = (reservation.payload || delivery.payload) as { title: string; poem: string; interpretation: string };
-    const currentProfile = await getProfile(env, user.id);
-    const balances = publicProfile(currentProfile ?? profile);
     const message = `<b>✨ فال حافظ شما</b>\n<b>${escapeTelegramHtml(payload.title)}</b>\n\n` +
       `${escapeTelegramHtml(payload.poem)}\n\n━━━━━━━━━━━━━━\n<b>🔮 تعبیر فال</b>\n` +
       `${escapeTelegramHtml(payload.interpretation || "برای این غزل تعبیری ثبت نشده است.")}\n\n━━━━━━━━━━━━━━\n` +
