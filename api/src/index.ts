@@ -1385,12 +1385,34 @@ export default {
       }
     }
 
-    // Step 2: retry pending/failed deliveries and reclaim processing leases
-    // abandoned by a terminated Worker. Failed retries are delayed by lease_until.
+    // Expired processing leases have an unknown Telegram outcome. Convert them
+    // to terminal uncertain records instead of automatically resending them.
+    const { data: staleDeliveries, error: staleError } = await client
+      .from("faal_subscription_deliveries")
+      .select("id")
+      .eq("status", "processing")
+      .lt("lease_until", nowIso)
+      .limit(100);
+    if (staleError) throw staleError;
+
+    for (const item of staleDeliveries || []) {
+      try {
+        const { error: uncertainError } = await client.rpc("mark_faal_subscription_delivery_uncertain", {
+          p_delivery_id: item.id,
+          p_error_message: "processing_lease_expired_unknown_telegram_outcome",
+        });
+        if (uncertainError) console.error("SUBSCRIPTION_UNCERTAIN_STATE_SAVE_FAILED", item.id, uncertainError.message);
+      } catch (error) {
+        console.error("SUBSCRIPTION_UNCERTAIN_STATE_SAVE_FAILED", item.id, error instanceof Error ? error.message : String(error));
+      }
+    }
+
+    // Only pending occurrences and explicitly rejected sends are retryable.
+    // Unknown Telegram outcomes must never be automatically sent a second time.
     const { data: retryQueue, error: retryError } = await client
       .from("faal_subscription_deliveries")
       .select("id")
-      .or(`status.eq.pending,and(status.eq.failed,lease_until.lte.${nowIso}),and(status.eq.processing,lease_until.lt.${nowIso})`)
+      .or(`status.eq.pending,and(status.eq.failed,lease_until.lte.${nowIso})`)
       .order("scheduled_for", { ascending: true })
       .limit(100);
     if (retryError) throw retryError;
@@ -1407,16 +1429,52 @@ export default {
       if (!claimed?.length) continue;
 
       const delivery = claimed[0];
+      let subscription: any;
+      let payload = delivery.payload as { title: string; poem: string; interpretation: string } | null;
+
+      const retryAt = () => {
+        const attempts = Number(delivery.attempt_count || 1);
+        const retryMinutes = Math.min(60, Math.pow(2, Math.min(attempts, 6)));
+        return new Date(Date.now() + retryMinutes * 60_000).toISOString();
+      };
+
+      const saveFailedForRetry = async (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        const { error: failError } = await client
+          .from("faal_subscription_deliveries")
+          .update({
+            status: "failed",
+            error_message: message.slice(0, 1000),
+            lease_until: retryAt(),
+          })
+          .eq("id", delivery.id);
+        if (failError) console.error("SUBSCRIPTION_FAILURE_STATE_SAVE_FAILED", delivery.id, failError.message);
+        console.error("SUBSCRIPTION_DELIVERY_FAILED", delivery.id, message);
+      };
+
+      const markUncertain = async (reason: string) => {
+        try {
+          const { error: uncertainError } = await client.rpc("mark_faal_subscription_delivery_uncertain", {
+            p_delivery_id: delivery.id,
+            p_error_message: reason.slice(0, 1000),
+          });
+          if (uncertainError) console.error("SUBSCRIPTION_UNCERTAIN_STATE_SAVE_FAILED", delivery.id, uncertainError.message);
+        } catch (error) {
+          console.error("SUBSCRIPTION_UNCERTAIN_STATE_SAVE_FAILED", delivery.id, error instanceof Error ? error.message : String(error));
+        }
+      };
+
+      // Failures before sendMessage are safe to retry: Telegram has not been called.
       try {
-        const { data: subscription, error: subscriptionError } = await client
+        const { data: foundSubscription, error: subscriptionError } = await client
           .from("faal_subscriptions")
           .select("*")
           .eq("id", delivery.subscription_id)
           .maybeSingle();
         if (subscriptionError) throw subscriptionError;
-        if (!subscription) throw new Error("subscription_not_found");
+        if (!foundSubscription) throw new Error("subscription_not_found");
+        subscription = foundSubscription;
 
-        let payload = delivery.payload as { title: string; poem: string; interpretation: string } | null;
         if (!payload) {
           const faal = randomFaal();
           let interpretation = faal.interpretation;
@@ -1432,36 +1490,52 @@ export default {
             .eq("id", delivery.id);
           if (saveError) throw saveError;
         }
+      } catch (error) {
+        await saveFailedForRetry(error);
+        continue;
+      }
 
-        const message = `🌿 فال حافظ شما\n\n${payload.title}\n\n${payload.poem}\n\n✨ تعبیر فال\n${payload.interpretation}\n\nبرای تأمل و سرگرمی.`;
-        const sent = await tgApi(env, "sendMessage", { chat_id: subscription.tgid, text: message });
-        const messageId = (sent as any)?.result?.message_id;
+      const message = `🌿 فال حافظ شما\\n\\n${payload.title}\\n\\n${payload.poem}\\n\\n✨ تعبیر فال\\n${payload.interpretation}\\n\\nبرای تأمل و سرگرمی.`;
+      let sent: any;
+      try {
+        sent = await tgApi(env, "sendMessage", { chat_id: subscription.tgid, text: message });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        if (error instanceof TelegramApiRejectedError) {
+          // Telegram explicitly rejected the request, so retrying cannot duplicate a message.
+          await saveFailedForRetry(error);
+        } else {
+          // A timeout, connection loss, or malformed response does not prove that
+          // Telegram rejected the send. Never automatically send this occurrence again.
+          await markUncertain(reason);
+        }
+        continue;
+      }
+
+      const messageId = Number(sent?.result?.message_id);
+      if (!Number.isSafeInteger(messageId) || messageId <= 0) {
+        await markUncertain("telegram_accepted_without_valid_message_id");
+        continue;
+      }
+
+      // Telegram accepted the message. A database error from here onward is an
+      // uncertain delivery, not a retryable failure.
+      try {
         const { error: sentError } = await client
           .from("faal_subscription_deliveries")
           .update({
             status: "sent",
             sent_at: new Date().toISOString(),
-            telegram_message_id: messageId == null ? null : String(messageId),
+            telegram_message_id: String(messageId),
             lease_until: null,
             error_message: null,
           })
           .eq("id", delivery.id);
         if (sentError) throw sentError;
       } catch (error) {
-        const attempts = Number(delivery.attempt_count || 1);
-        const retryMinutes = Math.min(60, Math.pow(2, Math.min(attempts, 6)));
-        const retryAt = new Date(Date.now() + retryMinutes * 60_000).toISOString();
-        const message = error instanceof Error ? error.message : String(error);
-        const { error: failError } = await client
-          .from("faal_subscription_deliveries")
-          .update({
-            status: "failed",
-            error_message: message.slice(0, 1000),
-            lease_until: retryAt,
-          })
-          .eq("id", delivery.id);
-        if (failError) console.error("SUBSCRIPTION_FAILURE_STATE_SAVE_FAILED", failError.message);
-        console.error("SUBSCRIPTION_DELIVERY_FAILED", delivery.id, message);
+        const reason = error instanceof Error ? error.message : String(error);
+        await markUncertain("telegram_accepted_but_sent_state_save_failed: " + reason);
+        console.error("SUBSCRIPTION_SENT_STATE_SAVE_FAILED", delivery.id, reason);
       }
     }
   }

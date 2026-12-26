@@ -6,6 +6,7 @@ on:
       - feature/faal-subscriptions
       - feature/ads-onboarding-conversion
       - feature/one-tap-free-faal
+      - feature/subscription-delivery-idempotency
     paths:
       - "api/**"
       - "api/supabase/tests/marketing_events.test.sql"
@@ -101,6 +102,18 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/tests/faal_subscriptions.test.sql
+      - name: Apply subscription delivery idempotency migration
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612260003_subscription_delivery_idempotency.sql
+      - name: Verify subscription delivery migration is retry-safe
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612260003_subscription_delivery_idempotency.sql
+      - name: Test uncertain subscription delivery transitions
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/tests/subscription_delivery_safety.test.sql
       - name: Apply persistent free Faal delivery migration
         env:
           PGPASSWORD: postgres
