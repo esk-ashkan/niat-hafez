@@ -608,6 +608,8 @@ async function handleTelegramUpdate(env: Env, update: any) {
       await tgApi(env, "sendMessage", { chat_id: chatId, text: "برای دریافت فال رایگان، لطفاً از گفت‌وگوی خصوصی ربات استفاده کنید." });
       return;
     }
+    // Atomically suppress duplicate taps/replayed callback updates before consuming a credit.
+    if (await isRateLimited(env, `free-faal-button:${user.id}`, 1, 30)) return;
     if (callback.message?.message_id) {
       await tgApi(env, "editMessageReplyMarkup", {
         chat_id: chatId, message_id: callback.message.message_id,
