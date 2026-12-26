@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/faal-subscriptions
+      - feature/ads-onboarding-conversion
     paths:
       - "api/**"
       - "web/**"
@@ -83,6 +84,18 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/20261221072904_telegram_ads_attribution.sql
+      - name: Apply repeatable marketing events migration
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612260001_repeatable_marketing_events.sql
+      - name: Verify repeatable marketing events migration is retry-safe
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612260001_repeatable_marketing_events.sql
+      - name: Test repeatable marketing engagement events
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/tests/marketing_events.test.sql
       - name: Test subscription RPCs, RLS and retry leases
         env:
           PGPASSWORD: postgres
