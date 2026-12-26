@@ -6,6 +6,7 @@ on:
       - feature/faal-subscriptions
       - feature/ads-onboarding-conversion
       - feature/one-tap-free-faal
+      - feature/subscription-delivery-idempotency
     paths:
       - "api/**"
       - "api/supabase/tests/marketing_events.test.sql"
