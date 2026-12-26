@@ -1482,7 +1482,7 @@ export default {
         } else if (!failedRow) {
           // A stale-lease sweep may already have moved this occurrence to uncertain.
           // Never turn that terminal state back into a retryable failure.
-          console.error("SUBSCRIPTION_FAILURE_STATE_NOT_UPDATED", delivery.id, "delivery is no longer processing");
+          console.error("SUBSCRIPTION_FAILURE_STATE_NOT_UPDATED", delivery.id, `delivery is no longer ${expectedStatus}`);
         }
         console.error("SUBSCRIPTION_DELIVERY_FAILED", delivery.id, message);
       };
