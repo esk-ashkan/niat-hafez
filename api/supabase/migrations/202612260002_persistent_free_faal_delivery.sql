@@ -172,6 +172,10 @@ security definer
 set search_path = ''
 as $$
 begin
+  if p_delivery_id is null or p_telegram_message_id is null or p_telegram_message_id <= 0 then
+    return false;
+  end if;
+
   update public.free_faal_deliveries
   set status = 'delivered', telegram_message_id = p_telegram_message_id,
       delivered_at = now(), updated_at = now(), error_message = null
