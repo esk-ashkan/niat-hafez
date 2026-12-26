@@ -5,6 +5,7 @@ on:
     branches:
       - feature/faal-subscriptions
       - feature/ads-onboarding-conversion
+      - feature/one-tap-free-faal
     paths:
       - "api/**"
       - "api/supabase/tests/marketing_events.test.sql"
@@ -101,6 +102,18 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/tests/faal_subscriptions.test.sql
+      - name: Apply persistent free Faal delivery migration
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612260002_persistent_free_faal_delivery.sql
+      - name: Verify persistent free Faal migration is retry-safe
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612260002_persistent_free_faal_delivery.sql
+      - name: Test persistent free Faal delivery, idempotency, credits and permissions
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/tests/free_faal_delivery.test.sql
 
   mini-app:
     runs-on: ubuntu-latest
