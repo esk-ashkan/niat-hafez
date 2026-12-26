@@ -1,27 +1,43 @@
--- Verify atomic send-boundary and stale-attempt fencing.
+-- Verify safe recovery before send, atomic send-boundary and stale-attempt fencing.
 do $$
 declare
   v_id uuid;
-  v_claimed public.faal_subscription_deliveries%rowtype;
+  v_delivery public.faal_subscription_deliveries%rowtype;
 begin
   insert into public.faal_subscription_deliveries (
     subscription_id, scheduled_for, status, lease_until, attempt_count
   )
-  select id, now() - interval '1 minute', 'processing', now() + interval '10 minutes', 1
+  select id, now() - interval '1 minute', 'processing', now() - interval '1 second', 1
   from public.faal_subscriptions
   where payment_invoice_id = 900001
-  returning * into v_claimed;
+  returning * into v_delivery;
 
-  if v_claimed.id is null then
+  if v_delivery.id is null then
     raise exception 'could not create send-claim test delivery';
   end if;
-  v_id := v_claimed.id;
+  v_id := v_delivery.id;
 
-  if public.start_faal_subscription_delivery_send(v_id, 0) then
-    raise exception 'invalid attempt count crossed send boundary';
+  -- Mirror the scheduler's conditional stale-pre-send recovery.
+  update public.faal_subscription_deliveries
+  set status = 'failed', lease_until = now(),
+      error_message = 'pre_send_lease_expired_safe_to_retry'
+  where id = v_id and status = 'processing' and lease_until < now();
+
+  if (select status from public.faal_subscription_deliveries where id = v_id) <> 'failed' then
+    raise exception 'stale pre-send delivery was not made retryable';
   end if;
 
-  if not public.start_faal_subscription_delivery_send(v_id, 1) then
+  select * into v_delivery
+  from public.claim_faal_subscription_delivery(v_id);
+  if v_delivery.id is null or v_delivery.attempt_count <> 2 then
+    raise exception 'retry did not claim a new fenced attempt';
+  end if;
+
+  if public.start_faal_subscription_delivery_send(v_id, 1) then
+    raise exception 'stale attempt crossed send boundary after retry claim';
+  end if;
+
+  if public.start_faal_subscription_delivery_send(v_id, 2) is not true then
     raise exception 'current attempt could not cross send boundary';
   end if;
 
@@ -29,7 +45,7 @@ begin
     raise exception 'send boundary did not set sending state';
   end if;
 
-  if public.start_faal_subscription_delivery_send(v_id, 1) then
+  if public.start_faal_subscription_delivery_send(v_id, 2) then
     raise exception 'duplicate send-boundary transition was accepted';
   end if;
 
@@ -37,7 +53,7 @@ begin
     raise exception 'sending delivery could not become uncertain';
   end if;
 
-  if public.start_faal_subscription_delivery_send(v_id, 1) then
+  if public.start_faal_subscription_delivery_send(v_id, 2) then
     raise exception 'uncertain delivery crossed send boundary again';
   end if;
 
