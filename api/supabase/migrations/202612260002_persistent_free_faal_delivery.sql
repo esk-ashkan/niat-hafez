@@ -45,7 +45,8 @@ begin
 
   select * into v_delivery
   from public.free_faal_deliveries
-  where request_key = p_request_key;
+  where request_key = p_request_key
+  for update;
 
   if found then
     -- An idempotency key is scoped to its original Telegram user. Do not
