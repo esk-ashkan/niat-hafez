@@ -550,7 +550,7 @@ async function tgApi(env: Env, method: string, body: unknown) {
 async function recordMarketingEvent(
   env: Env,
   tgid: number,
-  eventName: "bot_started" | "mini_app_opened" | "first_faal" | "first_payment",
+  eventName: "bot_started" | "mini_app_opened" | "first_faal" | "first_ai_faal" | "first_payment" | "faal_generated" | "ai_faal_generated",
   metadata: Record<string, unknown> = {}
 ) {
   try {
@@ -558,10 +558,12 @@ async function recordMarketingEvent(
       .from("marketing_attributions").select("tgid").eq("tgid", tgid).maybeSingle();
     if (lookupError) throw lookupError;
     if (!attribution) return;
-    const { error } = await sb(env).from("marketing_events").upsert(
-      { tgid, event_name: eventName, metadata },
-      { onConflict: "tgid,event_name", ignoreDuplicates: true }
+    const { error } = await sb(env).from("marketing_events").insert(
+      { tgid, event_name: eventName, metadata }
     );
+    // First-conversion milestones are unique per user. Repeated reading events are not.
+    if (error && error.code === "23505" &&
+        ["bot_started", "mini_app_opened", "first_faal", "first_ai_faal", "first_payment"].includes(eventName)) return;
     if (error) throw error;
   } catch (error) {
     // Analytics must never interrupt a reading, payment, or bot response.
@@ -615,10 +617,11 @@ async function handleTelegramUpdate(env: Env, update: any) {
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
       text:
-        "به فال حافظ خوش آمدید ✨\n\n" +
-        "برای تأمل، حالِ خوب و سرگرمی.\n" +
-        "برای تصمیم‌های مهم زندگی به عقل، تجربه و مشاوران معتبر تکیه کنید.\n\n" +
-        "برای شروع، دکمه زیر را بزنید:",
+        "به فال‌نامه حافظ خوش آمدید! 🌿\n\n" +
+        "نیت کنید و یک غزل از حافظ همراه با تعبیر آن دریافت کنید.\n\n" +
+        "🎴 برای دریافت فال رایگان در همین گفت‌وگو، دستور /fal را ارسال کنید.\n\n" +
+        "📖 برای تجربه کامل فال‌نامه، دکمه زیر را بزنید.\n\n" +
+        "این سرویس برای تأمل و سرگرمی است؛ برای تصمیم‌های مهم به عقل و تجربه تکیه کنید.",
       reply_markup: {
         inline_keyboard: [
           [
@@ -679,6 +682,7 @@ async function handleTelegramUpdate(env: Env, update: any) {
 
     const faal = randomFaal();
     await recordMarketingEvent(env, telegramUser.id, "first_faal", { content_type: "traditional", channel: "bot_command" });
+    await recordMarketingEvent(env, telegramUser.id, "faal_generated", { content_type: "traditional", channel: "bot_command" });
     const balances = publicProfile(consumed.profile);
     await tgApi(env, "sendMessage", {
       chat_id: chatId,
@@ -847,6 +851,7 @@ export default {
         const spent = await consumeCredit(env, tgid);
         if (!spent.ok) return json({ error: spent.error || "no_credit", profile: spent.profile ? publicProfile(spent.profile) : null }, 402);
         await recordMarketingEvent(env, tgid, "first_faal", { content_type: "traditional" });
+        await recordMarketingEvent(env, tgid, "faal_generated", { content_type: "traditional", channel: "mini_app" });
         return json({ faal: { ...faal, aiEnhanced: false }, profile: publicProfile(spent.profile!) });
       }
 
@@ -868,6 +873,8 @@ export default {
         const spent = await consumeAiCredit(env, tgid);
         if (!spent.ok) return json({ error: spent.error || "no_ai_credit", profile: spent.profile ? publicProfile(spent.profile) : null }, 402);
         await recordMarketingEvent(env, tgid, "first_faal", { content_type: "ai" });
+        await recordMarketingEvent(env, tgid, "first_ai_faal", { content_type: "ai" });
+        await recordMarketingEvent(env, tgid, "ai_faal_generated", { content_type: "ai", channel: "mini_app" });
         return json({ faal: { ...original, interpretation: enhanced.text, defaultInterpretation: original.interpretation, aiEnhanced: true, interpretationProvider: enhanced.provider, intention }, profile: publicProfile(spent.profile!) });
       }
 
@@ -891,6 +898,8 @@ export default {
         const spent = await consumeAiCredit(env, user.id);
         if (!spent.ok) return json({ error: spent.error || "no_ai_credit", profile: spent.profile ? publicProfile(spent.profile) : null }, 402);
         await recordMarketingEvent(env, user.id, "first_faal", { content_type: "ai" });
+        await recordMarketingEvent(env, user.id, "first_ai_faal", { content_type: "ai" });
+        await recordMarketingEvent(env, user.id, "ai_faal_generated", { content_type: "ai", channel: "mini_app" });
         return json({ faal: { ...original, interpretation: enhanced.text, defaultInterpretation: original.interpretation, aiEnhanced: true, interpretationProvider: enhanced.provider, intention }, profile: publicProfile(spent.profile!) });
       }
 
