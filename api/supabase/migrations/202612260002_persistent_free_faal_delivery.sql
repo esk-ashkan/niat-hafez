@@ -48,6 +48,49 @@ begin
   where request_key = p_request_key;
 
   if found then
+    -- A Telegram ok:false response refunded the credit. If Telegram retries
+    -- this webhook update, reserve one credit again and retry the same payload.
+    -- Never reopen delivered or uncertain records.
+    if v_delivery.status = 'failed' and v_delivery.refunded_at is not null then
+      select * into v_profile
+      from public.profile
+      where tgid = v_delivery.tgid
+      for update;
+
+      if not found then
+        return jsonb_build_object('ok', false, 'reason', 'no_profile');
+      end if;
+
+      if v_delivery.credit_source = 'remained_hafez' then
+        if coalesce(v_profile.remained_hafez, 0) > 0 then
+          update public.profile set remained_hafez = remained_hafez - 1, last_visit = now()
+          where tgid = v_delivery.tgid;
+        elsif coalesce(v_profile.free_remaining, 0) > 0 then
+          update public.profile set free_remaining = free_remaining - 1, last_visit = now()
+          where tgid = v_delivery.tgid;
+          v_delivery.credit_source := 'free_remaining';
+        else
+          return jsonb_build_object('ok', false, 'reason', 'no_credit');
+        end if;
+      elsif coalesce(v_profile.remained_hafez, 0) > 0 then
+        update public.profile set remained_hafez = remained_hafez - 1, last_visit = now()
+        where tgid = v_delivery.tgid;
+        v_delivery.credit_source := 'remained_hafez';
+      elsif coalesce(v_profile.free_remaining, 0) > 0 then
+        update public.profile set free_remaining = free_remaining - 1, last_visit = now()
+        where tgid = v_delivery.tgid;
+        v_delivery.credit_source := 'free_remaining';
+      else
+        return jsonb_build_object('ok', false, 'reason', 'no_credit');
+      end if;
+
+      update public.free_faal_deliveries
+      set status = 'pending', credit_source = v_delivery.credit_source,
+          refunded_at = null, error_message = null, updated_at = now()
+      where id = v_delivery.id
+      returning * into v_delivery;
+    end if;
+
     return jsonb_build_object(
       'ok', true, 'already_exists', true, 'delivery_id', v_delivery.id,
       'status', v_delivery.status, 'payload', v_delivery.payload
