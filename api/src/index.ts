@@ -609,7 +609,7 @@ async function handleTelegramUpdate(env: Env, update: any) {
       return;
     }
     // Atomically suppress duplicate taps/replayed callback updates before consuming a credit.
-    if (await isRateLimited(env, `free-faal-button:${user.id}`, 1, 30)) return;
+    if (await isRateLimited(env, `free-faal-button:${chatId}:${callback.message?.message_id ?? "unknown"}`, 1, 86400)) return;
     if (callback.message?.message_id) {
       await tgApi(env, "editMessageReplyMarkup", {
         chat_id: chatId, message_id: callback.message.message_id,
@@ -648,7 +648,6 @@ async function handleTelegramUpdate(env: Env, update: any) {
 
   const text = String(msg.text);
   const chatId = msg.chat.id;
-  const webAppUrl = env.WEB_APP_URL || "https://niat-hafez.pages.dev";
 
   if (/^\/start(?:\s|$)/i.test(text)) {
     const startParam = text.trim().split(/\s+/, 2)[1] || "";
