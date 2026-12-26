@@ -91,6 +91,21 @@ begin
     raise exception 'confirmed failure refund did not restore exactly one credit';
   end if;
 
+  -- A replay after an explicit rejection may safely reserve again and reuse
+  -- the original reading payload, without charging twice for the failed try.
+  v_duplicate := public.reserve_free_faal_delivery(
+    'test:onboarding:424242:1002', 424242,
+    '{"title":"should not replace saved payload","poem":"x","interpretation":"x"}'::jsonb
+  );
+  if coalesce((v_duplicate->>'ok')::boolean, false) is not true
+     or v_duplicate->>'status' <> 'pending'
+     or v_duplicate->'payload'->>'title' <> 'second' then
+    raise exception 'confirmed failure retry did not reuse the saved payload: %', v_duplicate;
+  end if;
+  if (select free_remaining from public.profile where tgid=424242) <> v_before - 2 then
+    raise exception 'confirmed failure retry did not reserve exactly one new credit';
+  end if;
+
   -- An uncertain network outcome must not refund or become automatically claimable.
   v_first := public.reserve_free_faal_delivery(
     'test:onboarding:424242:1003', 424242,
