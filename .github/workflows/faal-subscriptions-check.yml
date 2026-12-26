@@ -115,6 +115,18 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/tests/subscription_delivery_safety.test.sql
+      - name: Apply subscription delivery send-claim migration
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612260004_subscription_delivery_send_claim.sql
+      - name: Verify subscription delivery send-claim migration is retry-safe
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612260004_subscription_delivery_send_claim.sql
+      - name: Test subscription send-claim fencing
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/tests/subscription_delivery_send_claim.test.sql
       - name: Apply persistent free Faal delivery migration
         env:
           PGPASSWORD: postgres
