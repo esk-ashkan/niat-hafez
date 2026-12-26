@@ -48,6 +48,18 @@ begin
   where request_key = p_request_key;
 
   if found then
+    -- A Worker may have stopped after claiming the request but before saving
+    -- Telegram's response. After the send window, surface it as uncertain;
+    -- never auto-send again because Telegram may already have accepted it.
+    if v_delivery.status = 'sending'
+       and v_delivery.updated_at < now() - interval '10 minutes' then
+      update public.free_faal_deliveries
+      set status = 'uncertain', updated_at = now(),
+          error_message = 'send_attempt_abandoned_outcome_unknown'
+      where id = v_delivery.id
+      returning * into v_delivery;
+    end if;
+
     -- A Telegram ok:false response refunded the credit. If Telegram retries
     -- this webhook update, reserve one credit again and retry the same payload.
     -- Never reopen delivered or uncertain records.
