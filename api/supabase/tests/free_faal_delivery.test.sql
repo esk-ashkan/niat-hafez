@@ -95,6 +95,9 @@ begin
   if (select free_remaining from public.profile where tgid=424242) <> v_before - 1 then
     raise exception 'successful delivery was refunded';
   end if;
+  if public.complete_free_faal_delivery(v_delivery_id, null) is true then
+    raise exception 'completion accepted a null Telegram message id';
+  end if;
 
   -- Explicit Telegram rejection refunds the exact credit bucket once.
   v_first := public.reserve_free_faal_delivery(
