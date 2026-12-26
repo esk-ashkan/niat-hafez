@@ -14,6 +14,11 @@ end;
 $$;
 
 create table public.profile (
-  tgid bigint primary key
+  tgid bigint primary key,
+  free_remaining integer not null default 3,
+  remained_hafez integer not null default 0,
+  ai_free_remaining integer not null default 2,
+  remained_ai integer not null default 0,
+  last_visit timestamptz
 );
 insert into public.profile(tgid) values (424242), (424243);
