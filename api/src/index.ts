@@ -596,6 +596,51 @@ function escapeTelegramHtml(value: string) {
 }
 
 async function handleTelegramUpdate(env: Env, update: any) {
+  const webAppUrl = env.WEB_APP_URL || "https://niat-hafez.pages.dev";
+  const callback = update.callback_query;
+  if (callback?.data === "get_free_faal") {
+    const chat = callback.message?.chat;
+    const chatId = chat?.id;
+    const user = callback.from as TelegramUser | undefined;
+    if (callback.id) await tgApi(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "در حال آماده‌سازی فال شما…" });
+    if (!chatId || !user?.id || !Number.isSafeInteger(user.id)) return;
+    if (chat?.type !== "private") {
+      await tgApi(env, "sendMessage", { chat_id: chatId, text: "برای دریافت فال رایگان، لطفاً از گفت‌وگوی خصوصی ربات استفاده کنید." });
+      return;
+    }
+    if (callback.message?.message_id) {
+      await tgApi(env, "editMessageReplyMarkup", {
+        chat_id: chatId, message_id: callback.message.message_id,
+        reply_markup: { inline_keyboard: [[{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }]] },
+      });
+    }
+    const profile = await ensureProfile(env, { tgid: user.id, username: user.username ?? null, first_name: user.first_name ?? null, last_name: user.last_name ?? null });
+    const consumed = await consumeCredit(env, user.id);
+    if (!consumed.ok) {
+      const balances = publicProfile(consumed.profile ?? profile);
+      await tgApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: "اعتبار رایگان فال سنتی شما به پایان رسیده است. 🌱\\n\\n" +
+          `اعتبار باقی‌مانده فال سنتی: ${balances.total_credit}\\n` +
+          `اعتبار باقی‌مانده تعبیر هوشمند: ${balances.total_ai_credit}\\n\\n` +
+          "برای دریافت اعتبار بیشتر یا استفاده از اشتراک، فال‌نامه را باز کنید.",
+        reply_markup: { inline_keyboard: [[{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }]] },
+      });
+      return;
+    }
+    const faal = randomFaal();
+    const balances = publicProfile(consumed.profile);
+    await tgApi(env, "sendMessage", {
+      chat_id: chatId, parse_mode: "HTML",
+      text: `<b>✨ فال حافظ شما</b>\\n<b>${escapeTelegramHtml(faal.title)}</b>\\n\\n` +
+        `${escapeTelegramHtml(faal.poem)}\\n\\n━━━━━━━━━━━━━━\\n<b>🔮 تعبیر فال</b>\\n` +
+        `${escapeTelegramHtml(faal.interpretation || "برای این غزل تعبیری ثبت نشده است.")}\\n\\n━━━━━━━━━━━━━━\\n` +
+        `<b>اعتبار باقی‌مانده</b>\\n📖 فال سنتی: ${balances.total_credit}\\n✨ تعبیر هوشمند: ${balances.total_ai_credit}`,
+    });
+    await recordMarketingEvent(env, user.id, "first_faal", { content_type: "traditional", channel: "bot_button" });
+    await recordMarketingEvent(env, user.id, "faal_generated", { content_type: "traditional", channel: "bot_button" });
+    return;
+  }
   const msg = update.message;
   if (!msg?.text || !msg.chat?.id) return;
 
@@ -624,12 +669,8 @@ async function handleTelegramUpdate(env: Env, update: any) {
         "این سرویس برای تأمل و سرگرمی است؛ برای تصمیم‌های مهم به عقل و تجربه تکیه کنید.",
       reply_markup: {
         inline_keyboard: [
-          [
-            {
-              text: "📖 باز کردن فال‌نامه",
-              web_app: { url: webAppUrl },
-            },
-          ],
+          [{ text: "🎴 دریافت فال رایگان", callback_data: "get_free_faal" }],
+          [{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }],
         ],
       },
     });
