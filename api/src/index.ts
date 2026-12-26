@@ -608,16 +608,27 @@ async function handleTelegramUpdate(env: Env, update: any) {
       await tgApi(env, "sendMessage", { chat_id: chatId, text: "برای دریافت فال رایگان، لطفاً از گفت‌وگوی خصوصی ربات استفاده کنید." });
       return;
     }
-    // Atomically suppress duplicate taps/replayed callback updates before consuming a credit.
-    if (await isRateLimited(env, `free-faal-button:${chatId}:${callback.message?.message_id ?? "unknown"}`, 1, 86400)) return;
-    if (callback.message?.message_id) {
-      await tgApi(env, "editMessageReplyMarkup", {
-        chat_id: chatId, message_id: callback.message.message_id,
-        reply_markup: { inline_keyboard: [[{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }]] },
-      });
-    }
     const profile = await ensureProfile(env, { tgid: user.id, username: user.username ?? null, first_name: user.first_name ?? null, last_name: user.last_name ?? null });
-    const consumed = await consumeCredit(env, user.id);
+    // Claim this specific onboarding button before consuming credit. The database
+    // rate-limit RPC is atomic, so concurrent/replayed callbacks cannot double-charge.
+    const callbackRateKey = `free-faal-button:${chatId}:${callback.message?.message_id ?? "unknown"}`;
+    if (await isRateLimited(env, callbackRateKey, 1, 86400)) return;
+
+    let consumed;
+    try {
+      consumed = await consumeCredit(env, user.id);
+    } catch (error) {
+      // A failed credit RPC did not complete a charge; release the claim so the
+      // user can retry instead of being locked out by a transient database error.
+      const { error: releaseError } = await sb(env)
+        .from("api_rate_limits")
+        .delete()
+        .eq("rate_key", callbackRateKey);
+      if (releaseError) {
+        console.error("FREE_FAAL_CALLBACK_CLAIM_RELEASE_FAILED:", releaseError.message);
+      }
+      throw error;
+    }
     if (!consumed.ok) {
       const balances = publicProfile(consumed.profile ?? profile);
       await tgApi(env, "sendMessage", {
@@ -628,6 +639,12 @@ async function handleTelegramUpdate(env: Env, update: any) {
           "برای دریافت اعتبار بیشتر یا استفاده از اشتراک، فال‌نامه را باز کنید.",
         reply_markup: { inline_keyboard: [[{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }]] },
       });
+      if (callback.message?.message_id) {
+        await tgApi(env, "editMessageReplyMarkup", {
+          chat_id: chatId, message_id: callback.message.message_id,
+          reply_markup: { inline_keyboard: [[{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }]] },
+        });
+      }
       return;
     }
     const faal = randomFaal();
@@ -639,6 +656,13 @@ async function handleTelegramUpdate(env: Env, update: any) {
         `${escapeTelegramHtml(faal.interpretation || "برای این غزل تعبیری ثبت نشده است.")}\n\n━━━━━━━━━━━━━━\n` +
         `<b>اعتبار باقی‌مانده</b>\n📖 فال سنتی: ${balances.total_credit}\n✨ تعبیر هوشمند: ${balances.total_ai_credit}`,
     });
+    // Remove the free-reading button only after the reading was delivered.
+    if (callback.message?.message_id) {
+      await tgApi(env, "editMessageReplyMarkup", {
+        chat_id: chatId, message_id: callback.message.message_id,
+        reply_markup: { inline_keyboard: [[{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }]] },
+      });
+    }
     await recordMarketingEvent(env, user.id, "first_faal", { content_type: "traditional", channel: "bot_button" });
     await recordMarketingEvent(env, user.id, "faal_generated", { content_type: "traditional", channel: "bot_button" });
     return;
