@@ -1440,15 +1440,24 @@ export default {
 
       const saveFailedForRetry = async (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
-        const { error: failError } = await client
+        const { data: failedRow, error: failError } = await client
           .from("faal_subscription_deliveries")
           .update({
             status: "failed",
             error_message: message.slice(0, 1000),
             lease_until: retryAt(),
           })
-          .eq("id", delivery.id);
-        if (failError) console.error("SUBSCRIPTION_FAILURE_STATE_SAVE_FAILED", delivery.id, failError.message);
+          .eq("id", delivery.id)
+          .eq("status", "processing")
+          .select("id")
+          .maybeSingle();
+        if (failError) {
+          console.error("SUBSCRIPTION_FAILURE_STATE_SAVE_FAILED", delivery.id, failError.message);
+        } else if (!failedRow) {
+          // A stale-lease sweep may already have moved this occurrence to uncertain.
+          // Never turn that terminal state back into a retryable failure.
+          console.error("SUBSCRIPTION_FAILURE_STATE_NOT_UPDATED", delivery.id, "delivery is no longer processing");
+        }
         console.error("SUBSCRIPTION_DELIVERY_FAILED", delivery.id, message);
       };
 
@@ -1521,7 +1530,7 @@ export default {
       // Telegram accepted the message. A database error from here onward is an
       // uncertain delivery, not a retryable failure.
       try {
-        const { error: sentError } = await client
+        const { data: sentRow, error: sentError } = await client
           .from("faal_subscription_deliveries")
           .update({
             status: "sent",
@@ -1530,8 +1539,16 @@ export default {
             lease_until: null,
             error_message: null,
           })
-          .eq("id", delivery.id);
+          .eq("id", delivery.id)
+          .eq("status", "processing")
+          .select("id")
+          .maybeSingle();
         if (sentError) throw sentError;
+        if (!sentRow) {
+          // The stale-lease sweeper may have marked this delivery uncertain while
+          // Telegram was processing the request. Preserve that terminal state.
+          console.error("SUBSCRIPTION_SENT_STATE_NOT_UPDATED", delivery.id, "delivery is no longer processing");
+        }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         await markUncertain("telegram_accepted_but_sent_state_save_failed: " + reason);
