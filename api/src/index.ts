@@ -614,21 +614,7 @@ async function handleTelegramUpdate(env: Env, update: any) {
     const callbackRateKey = `free-faal-button:${chatId}:${callback.message?.message_id ?? "unknown"}`;
     if (await isRateLimited(env, callbackRateKey, 1, 86400)) return;
 
-    let consumed;
-    try {
-      consumed = await consumeCredit(env, user.id);
-    } catch (error) {
-      // A failed credit RPC did not complete a charge; release the claim so the
-      // user can retry instead of being locked out by a transient database error.
-      const { error: releaseError } = await sb(env)
-        .from("api_rate_limits")
-        .delete()
-        .eq("rate_key", callbackRateKey);
-      if (releaseError) {
-        console.error("FREE_FAAL_CALLBACK_CLAIM_RELEASE_FAILED:", releaseError.message);
-      }
-      throw error;
-    }
+    const consumed = await consumeCredit(env, user.id);
     if (!consumed.ok) {
       const balances = publicProfile(consumed.profile ?? profile);
       await tgApi(env, "sendMessage", {
