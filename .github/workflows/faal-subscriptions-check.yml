@@ -5,6 +5,7 @@ on:
     branches:
       - feature/faal-subscriptions
       - feature/ads-onboarding-conversion
+      - feature/one-tap-free-faal
     paths:
       - "api/**"
       - "api/supabase/tests/marketing_events.test.sql"
@@ -25,8 +26,8 @@ jobs:
       run:
         working-directory: api
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -34,7 +35,6 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run check
-
 
   migration-test:
     runs-on: ubuntu-latest
@@ -52,7 +52,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
@@ -81,7 +81,7 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/20261221072904_telegram_ads_attribution.sql
-      - name: Verify Telegram Ads migration is retry-safe
+      - name: Verify Telegram Ads attribution migration is retry-safe
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/20261221072904_telegram_ads_attribution.sql
@@ -101,6 +101,52 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/tests/faal_subscriptions.test.sql
+      - name: Apply persistent free Faal delivery migration
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612260002_persistent_free_faal_delivery.sql
+      - name: Verify persistent free Faal migration is retry-safe
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/migrations/202612260002_persistent_free_faal_delivery.sql
+      - name: Test persistent free Faal delivery, idempotency, credits and permissions
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f api/supabase/tests/free_faal_delivery.test.sql
+      - name: Test concurrent free Faal reservations
+        env:
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          PGPASSWORD=postgres psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "UPDATE public.profile SET free_remaining = 10, remained_hafez = 0 WHERE tgid = 424242;"
+          pids=()
+          for i in $(seq 1 12); do
+            PGPASSWORD=postgres psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -Atc \
+              "SELECT public.reserve_free_faal_delivery('test:concurrent:424242:3001', 424242, '{}'::jsonb);" \
+              > "/tmp/free-faal-reserve-${i}.out" &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          PGPASSWORD=postgres psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+            v_rows integer;
+            v_balance integer;
+          BEGIN
+            SELECT count(*) INTO v_rows
+            FROM public.free_faal_deliveries
+            WHERE request_key = 'test:concurrent:424242:3001';
+            SELECT free_remaining INTO v_balance
+            FROM public.profile WHERE tgid = 424242;
+            IF v_rows <> 1 THEN
+              RAISE EXCEPTION 'expected one delivery row after concurrent reservations; found %', v_rows;
+            END IF;
+            IF v_balance <> 9 THEN
+              RAISE EXCEPTION 'expected exactly one credit deduction after concurrent reservations; balance is %', v_balance;
+            END IF;
+          END $$;
+          SQL
 
   mini-app:
     runs-on: ubuntu-latest
@@ -108,8 +154,8 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm

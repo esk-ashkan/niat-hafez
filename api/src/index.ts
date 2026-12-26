@@ -531,6 +531,13 @@ async function processPaidAiPayment(env: Env, invoiceId: number) {
   return data as { ok: boolean; reason?: string; already_paid?: boolean; granted?: number };
 }
 
+class TelegramApiRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TelegramApiRejectedError";
+  }
+}
+
 async function tgApi(env: Env, method: string, body: unknown) {
   const res = await fetch(
     `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`,
@@ -540,9 +547,20 @@ async function tgApi(env: Env, method: string, body: unknown) {
       body: JSON.stringify(body),
     }
   );
-  const data = await res.json() as { ok?: boolean; description?: string };
-  if (!res.ok || data.ok === false) {
-    throw new Error("telegram_api_request_failed: " + (data.description || res.status));
+
+  let data: { ok?: boolean; description?: string; result?: any };
+  try {
+    data = await res.json() as { ok?: boolean; description?: string; result?: any };
+  } catch {
+    throw new Error("telegram_delivery_outcome_uncertain: invalid_response");
+  }
+
+  // Telegram's explicit ok:false response confirms that the message was rejected.
+  if (data.ok === false) {
+    throw new TelegramApiRejectedError("telegram_api_rejected: " + (data.description || res.status));
+  }
+  if (!res.ok || data.ok !== true) {
+    throw new Error("telegram_delivery_outcome_uncertain: http_" + res.status);
   }
   return data;
 }
@@ -596,12 +614,136 @@ function escapeTelegramHtml(value: string) {
 }
 
 async function handleTelegramUpdate(env: Env, update: any) {
+  const webAppUrl = env.WEB_APP_URL || "https://niat-hafez.pages.dev";
+  const callback = update.callback_query;
+  if (callback?.data === "get_free_faal") {
+    const chat = callback.message?.chat;
+    const chatId = chat?.id;
+    const user = callback.from as TelegramUser | undefined;
+    if (callback.id) await tgApi(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "در حال آماده‌سازی فال شما…" });
+    if (!chatId || !user?.id || !Number.isSafeInteger(user.id)) return;
+    if (chat?.type !== "private") {
+      await tgApi(env, "sendMessage", { chat_id: chatId, text: "برای دریافت فال رایگان، لطفاً از گفت‌وگوی خصوصی ربات استفاده کنید." });
+      return;
+    }
+
+    const profile = await ensureProfile(env, { tgid: user.id, username: user.username ?? null, first_name: user.first_name ?? null, last_name: user.last_name ?? null });
+    const messageId = callback.message?.message_id;
+    if (!Number.isSafeInteger(messageId) || messageId <= 0) {
+      console.error("FREE_FAAL_CALLBACK_MISSING_MESSAGE_ID", user.id);
+      return;
+    }
+
+    // The key is stable for Telegram retries of this exact onboarding button.
+    const requestKey = `onboarding:${user.id}:${chatId}:${messageId}`;
+    const faal = randomFaal();
+    const { data: reservation, error: reserveError } = await sb(env).rpc("reserve_free_faal_delivery", {
+      p_request_key: requestKey,
+      p_tgid: user.id,
+      p_payload: { title: faal.title, poem: faal.poem, interpretation: faal.interpretation || "برای این غزل تعبیری ثبت نشده است.", faal_id: faal.id },
+    });
+    if (reserveError) throw new Error("free_faal_reservation_failed: " + reserveError.message);
+
+    if (!reservation?.ok) {
+      if (reservation?.reason === "no_credit") {
+        const current = await getProfile(env, user.id);
+        const balances = publicProfile(current ?? profile);
+        await tgApi(env, "sendMessage", {
+          chat_id: chatId,
+          text: "اعتبار رایگان فال سنتی شما به پایان رسیده است. 🌱\n\n" +
+            `اعتبار باقی‌مانده فال سنتی: ${balances.total_credit}\n` +
+            `اعتبار باقی‌مانده تعبیر هوشمند: ${balances.total_ai_credit}\n\n` +
+            "برای دریافت اعتبار بیشتر یا استفاده از اشتراک، فال‌نامه را باز کنید.",
+          reply_markup: { inline_keyboard: [[{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }]] },
+        });
+        await tgApi(env, "editMessageReplyMarkup", {
+          chat_id: chatId, message_id: messageId,
+          reply_markup: { inline_keyboard: [[{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }]] },
+        });
+      }
+      return;
+    }
+
+    const deliveryId = reservation.delivery_id as string;
+    const deliveryStatus = reservation.status as string;
+    if (deliveryStatus === "delivered" || deliveryStatus === "uncertain" || deliveryStatus === "failed") {
+      // Never resend an already delivered, refunded, or outcome-unknown request.
+      return;
+    }
+
+    // Finish fallible profile reads and message preparation before claiming the
+    // delivery. Once claimed, the next operation should be the Telegram send.
+    const currentProfile = await getProfile(env, user.id);
+    const balances = publicProfile(currentProfile ?? profile);
+    const payload = reservation.payload as { title: string; poem: string; interpretation: string };
+
+    const { data: claimed, error: claimError } = await sb(env).rpc("claim_free_faal_delivery", {
+      p_delivery_id: deliveryId,
+    });
+    if (claimError) throw new Error("free_faal_claim_failed: " + claimError.message);
+    const delivery = Array.isArray(claimed) ? claimed[0] : null;
+    if (!delivery) return; // Another concurrent callback already owns the send.
+    const message = `<b>✨ فال حافظ شما</b>\n<b>${escapeTelegramHtml(payload.title)}</b>\n\n` +
+      `${escapeTelegramHtml(payload.poem)}\n\n━━━━━━━━━━━━━━\n<b>🔮 تعبیر فال</b>\n` +
+      `${escapeTelegramHtml(payload.interpretation || "برای این غزل تعبیری ثبت نشده است.")}\n\n━━━━━━━━━━━━━━\n` +
+      `<b>اعتبار باقی‌مانده</b>\n📖 فال سنتی: ${balances.total_credit}\n✨ تعبیر هوشمند: ${balances.total_ai_credit}`;
+
+    let sent: any;
+    try {
+      sent = await tgApi(env, "sendMessage", { chat_id: chatId, parse_mode: "HTML", text: message });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (error instanceof TelegramApiRejectedError) {
+        const { error: refundError } = await sb(env).rpc("fail_free_faal_delivery", {
+          p_delivery_id: deliveryId, p_error_message: reason,
+        });
+        if (refundError) console.error("FREE_FAAL_CONFIRMED_FAILURE_REFUND_FAILED", deliveryId, refundError.message);
+      } else {
+        const { error: uncertainError } = await sb(env).rpc("mark_free_faal_delivery_uncertain", {
+          p_delivery_id: deliveryId, p_error_message: reason,
+        });
+        if (uncertainError) console.error("FREE_FAAL_UNCERTAIN_STATE_SAVE_FAILED", deliveryId, uncertainError.message);
+      }
+      throw error;
+    }
+
+    const telegramMessageId = Number(sent?.result?.message_id);
+    const { data: completed, error: completeError } = await sb(env).rpc("complete_free_faal_delivery", {
+      p_delivery_id: deliveryId,
+      p_telegram_message_id: Number.isSafeInteger(telegramMessageId) ? telegramMessageId : null,
+    });
+    if (completeError || completed !== true) {
+      // Telegram has accepted the message. Do not refund or send it again.
+      // Close the sending lease as uncertain so the delivery is not left stuck.
+      const { error: uncertainError } = await sb(env).rpc("mark_free_faal_delivery_uncertain", {
+        p_delivery_id: deliveryId,
+        p_error_message: completeError?.message || "telegram_accepted_completion_not_confirmed",
+      });
+      if (uncertainError) {
+        console.error("FREE_FAAL_UNCERTAIN_STATE_SAVE_FAILED", deliveryId, uncertainError.message);
+      }
+      console.error("FREE_FAAL_DELIVERED_STATE_SAVE_FAILED", deliveryId, completeError?.message || "completion_not_confirmed");
+      return;
+    }
+
+    try {
+      await tgApi(env, "editMessageReplyMarkup", {
+        chat_id: chatId, message_id: messageId,
+        reply_markup: { inline_keyboard: [[{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }]] },
+      });
+    } catch (error) {
+      // The reading is delivered; keyboard cleanup is best-effort and must not affect credits.
+      console.error("FREE_FAAL_BUTTON_UPDATE_FAILED", deliveryId, error instanceof Error ? error.message : String(error));
+    }
+    await recordMarketingEvent(env, user.id, "first_faal", { content_type: "traditional", channel: "bot_button" });
+    await recordMarketingEvent(env, user.id, "faal_generated", { content_type: "traditional", channel: "bot_button" });
+    return;
+  }
   const msg = update.message;
   if (!msg?.text || !msg.chat?.id) return;
 
   const text = String(msg.text);
   const chatId = msg.chat.id;
-  const webAppUrl = env.WEB_APP_URL || "https://niat-hafez.pages.dev";
 
   if (/^\/start(?:\s|$)/i.test(text)) {
     const startParam = text.trim().split(/\s+/, 2)[1] || "";
@@ -619,17 +761,13 @@ async function handleTelegramUpdate(env: Env, update: any) {
       text:
         "به فال‌نامه حافظ خوش آمدید! 🌿\n\n" +
         "نیت کنید و یک غزل از حافظ همراه با تعبیر آن دریافت کنید.\n\n" +
-        "🎴 برای دریافت فال رایگان در همین گفت‌وگو، دستور /fal را ارسال کنید.\n\n" +
+        "🎴 برای دریافت فال رایگان فقط دکمه «دریافت فال رایگان» را بزنید.\n\n" +
         "📖 برای تجربه کامل فال‌نامه، دکمه زیر را بزنید.\n\n" +
         "این سرویس برای تأمل و سرگرمی است؛ برای تصمیم‌های مهم به عقل و تجربه تکیه کنید.",
       reply_markup: {
         inline_keyboard: [
-          [
-            {
-              text: "📖 باز کردن فال‌نامه",
-              web_app: { url: webAppUrl },
-            },
-          ],
+          [{ text: "🎴 دریافت فال رایگان", callback_data: "get_free_faal" }],
+          [{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }],
         ],
       },
     });
