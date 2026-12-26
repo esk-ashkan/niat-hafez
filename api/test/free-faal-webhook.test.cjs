@@ -31,6 +31,8 @@ function makeHarness(options = {}) {
   };
   let delivery = null;
   let nextId = 1;
+  let profileReads = 0;
+  let profileReadFailureUsed = false;
 
   global.fetch = async (input, init = {}) => {
     const url = new URL(String(input));
@@ -64,6 +66,11 @@ function makeHarness(options = {}) {
         return Response.json([]);
       }
       if (!init.method || init.method === "GET") {
+        profileReads++;
+        if (options.failSecondProfileReadOnce && profileReads === 2 && !profileReadFailureUsed) {
+          profileReadFailureUsed = true;
+          return Response.json({ message: "simulated profile read failure" }, { status: 500 });
+        }
         return Response.json(profile);
       }
     }
@@ -241,5 +248,24 @@ test("a database completion failure after Telegram accepts the message is marked
   const retry = await h.sendCallback();
   assert.equal(retry.status, 200);
   assert.equal(h.calls.sends, 1);
+  assert.equal(h.profile.free_remaining, 2);
+});
+
+test("a profile read failure before claim leaves the reservation retryable", async () => {
+  const h = makeHarness({ failSecondProfileReadOnce: true });
+
+  const first = await h.sendCallback();
+  assert.equal(first.status, 500);
+  assert.equal(h.calls.sends, 0);
+  assert.equal(h.calls.rpc.filter(({ rpc }) => rpc === "claim_free_faal_delivery").length, 0);
+  assert.equal(h.calls.fail, 0);
+  assert.equal(h.calls.uncertain, 0);
+  assert.equal(h.getDelivery().status, "pending");
+  assert.equal(h.profile.free_remaining, 2);
+
+  const retry = await h.sendCallback();
+  assert.equal(retry.status, 200);
+  assert.equal(h.calls.sends, 1);
+  assert.equal(h.getDelivery().status, "delivered");
   assert.equal(h.profile.free_remaining, 2);
 });
