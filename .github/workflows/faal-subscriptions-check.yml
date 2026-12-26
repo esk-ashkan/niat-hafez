@@ -7,6 +7,7 @@ on:
       - feature/ads-onboarding-conversion
     paths:
       - "api/**"
+      - "api/supabase/tests/marketing_events.test.sql"
       - "web/**"
       - ".github/workflows/faal-subscriptions-check.yml"
   pull_request:
