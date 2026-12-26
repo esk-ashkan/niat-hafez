@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const worker = require("../.test-build/index.js").default;
+const worker = require("../.test-build/worker/src/index.js").default;
 
 const USER_ID = 424242;
 const CHAT_ID = 424242;
