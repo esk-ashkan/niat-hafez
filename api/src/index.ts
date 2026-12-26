@@ -622,9 +622,9 @@ async function handleTelegramUpdate(env: Env, update: any) {
       const balances = publicProfile(consumed.profile ?? profile);
       await tgApi(env, "sendMessage", {
         chat_id: chatId,
-        text: "اعتبار رایگان فال سنتی شما به پایان رسیده است. 🌱\\n\\n" +
-          `اعتبار باقی‌مانده فال سنتی: ${balances.total_credit}\\n` +
-          `اعتبار باقی‌مانده تعبیر هوشمند: ${balances.total_ai_credit}\\n\\n` +
+        text: "اعتبار رایگان فال سنتی شما به پایان رسیده است. 🌱\n\n" +
+          `اعتبار باقی‌مانده فال سنتی: ${balances.total_credit}\n` +
+          `اعتبار باقی‌مانده تعبیر هوشمند: ${balances.total_ai_credit}\n\n` +
           "برای دریافت اعتبار بیشتر یا استفاده از اشتراک، فال‌نامه را باز کنید.",
         reply_markup: { inline_keyboard: [[{ text: "📖 باز کردن فال‌نامه", web_app: { url: webAppUrl } }]] },
       });
@@ -634,10 +634,10 @@ async function handleTelegramUpdate(env: Env, update: any) {
     const balances = publicProfile(consumed.profile);
     await tgApi(env, "sendMessage", {
       chat_id: chatId, parse_mode: "HTML",
-      text: `<b>✨ فال حافظ شما</b>\\n<b>${escapeTelegramHtml(faal.title)}</b>\\n\\n` +
-        `${escapeTelegramHtml(faal.poem)}\\n\\n━━━━━━━━━━━━━━\\n<b>🔮 تعبیر فال</b>\\n` +
-        `${escapeTelegramHtml(faal.interpretation || "برای این غزل تعبیری ثبت نشده است.")}\\n\\n━━━━━━━━━━━━━━\\n` +
-        `<b>اعتبار باقی‌مانده</b>\\n📖 فال سنتی: ${balances.total_credit}\\n✨ تعبیر هوشمند: ${balances.total_ai_credit}`,
+      text: `<b>✨ فال حافظ شما</b>\n<b>${escapeTelegramHtml(faal.title)}</b>\n\n` +
+        `${escapeTelegramHtml(faal.poem)}\n\n━━━━━━━━━━━━━━\n<b>🔮 تعبیر فال</b>\n` +
+        `${escapeTelegramHtml(faal.interpretation || "برای این غزل تعبیری ثبت نشده است.")}\n\n━━━━━━━━━━━━━━\n` +
+        `<b>اعتبار باقی‌مانده</b>\n📖 فال سنتی: ${balances.total_credit}\n✨ تعبیر هوشمند: ${balances.total_ai_credit}`,
     });
     await recordMarketingEvent(env, user.id, "first_faal", { content_type: "traditional", channel: "bot_button" });
     await recordMarketingEvent(env, user.id, "faal_generated", { content_type: "traditional", channel: "bot_button" });
