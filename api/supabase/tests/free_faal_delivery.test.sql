@@ -26,8 +26,28 @@ begin
 
   if has_function_privilege('anon', 'public.reserve_free_faal_delivery(text,bigint,jsonb)', 'EXECUTE')
      or has_function_privilege('authenticated', 'public.reserve_free_faal_delivery(text,bigint,jsonb)', 'EXECUTE')
-     or not has_function_privilege('service_role', 'public.reserve_free_faal_delivery(text,bigint,jsonb)', 'EXECUTE') then
-    raise exception 'reserve RPC grants are incorrect';
+     or not has_function_privilege('service_role', 'public.reserve_free_faal_delivery(text,bigint,jsonb)', 'EXECUTE')
+     or has_function_privilege('anon', 'public.claim_free_faal_delivery(uuid)', 'EXECUTE')
+     or has_function_privilege('authenticated', 'public.claim_free_faal_delivery(uuid)', 'EXECUTE')
+     or not has_function_privilege('service_role', 'public.claim_free_faal_delivery(uuid)', 'EXECUTE')
+     or has_function_privilege('anon', 'public.complete_free_faal_delivery(uuid,bigint)', 'EXECUTE')
+     or has_function_privilege('authenticated', 'public.complete_free_faal_delivery(uuid,bigint)', 'EXECUTE')
+     or not has_function_privilege('service_role', 'public.complete_free_faal_delivery(uuid,bigint)', 'EXECUTE')
+     or has_function_privilege('anon', 'public.fail_free_faal_delivery(uuid,text)', 'EXECUTE')
+     or has_function_privilege('authenticated', 'public.fail_free_faal_delivery(uuid,text)', 'EXECUTE')
+     or not has_function_privilege('service_role', 'public.fail_free_faal_delivery(uuid,text)', 'EXECUTE')
+     or has_function_privilege('anon', 'public.mark_free_faal_delivery_uncertain(uuid,text)', 'EXECUTE')
+     or has_function_privilege('authenticated', 'public.mark_free_faal_delivery_uncertain(uuid,text)', 'EXECUTE')
+     or not has_function_privilege('service_role', 'public.mark_free_faal_delivery_uncertain(uuid,text)', 'EXECUTE') then
+    raise exception 'free Faal delivery RPC grants are incorrect';
+  end if;
+
+  if has_table_privilege('anon', 'public.free_faal_deliveries', 'SELECT')
+     or has_table_privilege('authenticated', 'public.free_faal_deliveries', 'SELECT')
+     or not has_table_privilege('service_role', 'public.free_faal_deliveries', 'SELECT')
+     or not has_table_privilege('service_role', 'public.free_faal_deliveries', 'INSERT')
+     or not has_table_privilege('service_role', 'public.free_faal_deliveries', 'UPDATE') then
+    raise exception 'free Faal delivery table grants are incorrect';
   end if;
 
   update public.profile set free_remaining=3, remained_hafez=0 where tgid=424242;
