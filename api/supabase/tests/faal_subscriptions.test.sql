@@ -42,10 +42,10 @@ begin
 
   insert into public.marketing_events(tgid, event_name, metadata)
   values (424242, 'bot_started', '{"campaign":"ads_iran_traditional"}'::jsonb)
-  on conflict (tgid, event_name) do nothing;
+  on conflict do nothing;
   insert into public.marketing_events(tgid, event_name, metadata)
   values (424242, 'bot_started', '{"campaign":"ads_diaspora_ai"}'::jsonb)
-  on conflict (tgid, event_name) do nothing;
+  on conflict do nothing;
   if (select count(*) from public.marketing_events where tgid=424242 and event_name='bot_started') <> 1 then
     raise exception 'marketing first-event idempotency failed';
   end if;
