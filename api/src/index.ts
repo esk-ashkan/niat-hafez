@@ -712,6 +712,14 @@ async function handleTelegramUpdate(env: Env, update: any) {
     });
     if (completeError || completed !== true) {
       // Telegram has accepted the message. Do not refund or send it again.
+      // Close the sending lease as uncertain so the delivery is not left stuck.
+      const { error: uncertainError } = await sb(env).rpc("mark_free_faal_delivery_uncertain", {
+        p_delivery_id: deliveryId,
+        p_error_message: completeError?.message || "telegram_accepted_completion_not_confirmed",
+      });
+      if (uncertainError) {
+        console.error("FREE_FAAL_UNCERTAIN_STATE_SAVE_FAILED", deliveryId, uncertainError.message);
+      }
       console.error("FREE_FAAL_DELIVERED_STATE_SAVE_FAILED", deliveryId, completeError?.message || "completion_not_confirmed");
       return;
     }
